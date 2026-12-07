@@ -2935,10 +2935,12 @@ namespace helengine.editor {
 
         /// <summary>
         /// Returns whether the generated standard shader asset should be written for the current target platform.
+        /// Builders that publish shader artifact cooking compile every material-reported shader dependency, including
+        /// the standard shader, into their own declared outputs, so the editor's built-in copy is not staged for them.
         /// </summary>
         /// <returns>True when the shared shader-backed standard material should be staged; otherwise false.</returns>
         bool ShouldWriteGeneratedStandardShaderAsset() {
-            return !UsesCookedPlatformOwnedMaterialResolution();
+            return !UsesCookedPlatformOwnedMaterialResolution() && MaterialBuilder is not IPlatformShaderArtifactBuilder;
         }
 
         /// <summary>

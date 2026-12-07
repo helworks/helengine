@@ -97,6 +97,44 @@ public sealed class EditorPlatformBuildScenePackagerMaterialCookTests : IDisposa
     }
 
     /// <summary>
+    /// A builder that cooks shader artifacts owns every material-reported shader output: packaging reports the standard
+    /// shader as a dependency for that builder and must not also stage and declare the editor's built-in copy, which the
+    /// builder's own artifact would otherwise duplicate at the same cooked path.
+    /// </summary>
+    [Fact]
+    public void Package_whenShaderArtifactBuilderCooksStandardMaterial_leavesStandardShaderOutputToBuilder() {
+        const string sceneId = "Scenes/TestScene.helen";
+        using EditorBuiltInShaderAssetLibrary shaderLibrary = SeedBuiltInStandardShaderAsset(ShaderCompileTarget.DirectX11);
+        WriteEmptySceneAsset(sceneId, EngineSceneAssetReferenceFactory.CreateStandardMaterial());
+        using EditorPlatformBuildScenePackager packager = new(ProjectRootPath, [], "windows",
+            new ShaderArtifactTestPlatformAssetBuilder(), "debug", "directx11", shaderLibrary);
+
+        EditorPlatformBuildScenePackagerResult result = packager.Package([sceneId], BuildRootPath);
+
+        Assert.Equal("ForwardStandardShader", Assert.Single(result.ReferencedShaderDependencies).ShaderAssetId);
+        Assert.DoesNotContain(result.CookedArtifactDeclarations, declaration => declaration.ArtifactKind == "shader");
+        Assert.False(Directory.Exists(Path.Combine(BuildRootPath, "cooked", "shaders")));
+    }
+
+    /// <summary>
+    /// A raw-shader builder without shader artifact cooking still receives the editor's built-in standard shader.
+    /// </summary>
+    [Fact]
+    public void Package_whenRawShaderBuilderCannotCookShaders_stagesBuiltInStandardShader() {
+        const string sceneId = "Scenes/TestScene.helen";
+        using EditorBuiltInShaderAssetLibrary shaderLibrary = SeedBuiltInStandardShaderAsset(ShaderCompileTarget.DirectX11);
+        WriteEmptySceneAsset(sceneId, EngineSceneAssetReferenceFactory.CreateStandardMaterial());
+        using EditorPlatformBuildScenePackager packager = new(ProjectRootPath, [], "windows",
+            new TestPlatformAssetBuilder(), "debug", "directx11", shaderLibrary);
+
+        EditorPlatformBuildScenePackagerResult result = packager.Package([sceneId], BuildRootPath);
+
+        PlatformCookedArtifactDeclaration shader = Assert.Single(result.CookedArtifactDeclarations, declaration => declaration.ArtifactKind == "shader");
+        Assert.Equal("ForwardStandardShader", shader.LogicalArtifactId);
+        Assert.True(File.Exists(Path.Combine(BuildRootPath, shader.RelativePath.Replace('/', Path.DirectorySeparatorChar))));
+    }
+
+    /// <summary>
     /// Ensures a cooked material output is declared as a material independently from its shader dependency identifiers.
     /// </summary>
     [Fact]
