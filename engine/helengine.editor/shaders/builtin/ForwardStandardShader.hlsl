@@ -3,9 +3,23 @@ cbuffer TransformBuffer : register(b0)
     float4x4 world;
     float4x4 worldViewProj;
     float4x4 normalMatrix;
+#if !defined(HELENGINE_VULKAN_SEPARATED_SCENE)
     float4 cameraPosition;
     float4 materialFlags;
+#endif
 };
+
+#if defined(HELENGINE_VULKAN_SEPARATED_SCENE)
+cbuffer SceneFrameBuffer : register(b8)
+{
+    float4 cameraPosition;
+};
+
+cbuffer SceneMaterialFlagsBuffer : register(b9)
+{
+    float4 materialFlags;
+};
+#endif
 
 cbuffer ForwardLightBuffer : register(b1)
 {

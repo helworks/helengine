@@ -51,7 +51,7 @@ namespace helengine.editor.tests.shaders {
     public void LoadShaderAsset_WhenStandardShaderIsLoaded_CompilesEverySharedVariant(ShaderCompileTarget target) {
         ShaderAsset shaderAsset = GeneratedAssetGraph.LoadShaderAsset(target, "ForwardStandardShader.hlsl");
 
-        Assert.Equal(10, shaderAsset.Binaries.Length);
+        Assert.Equal(target == ShaderCompileTarget.Vulkan ? 16 : 10, shaderAsset.Binaries.Length);
         Assert.Contains(shaderAsset.Binaries, binary => binary.Stage == ShaderStage.Pixel && binary.Variant == "ForwardStandardShadowed");
         Assert.Contains(shaderAsset.Binaries, binary => binary.Stage == ShaderStage.Pixel && binary.Variant == "ShadowDepth" && binary.ProgramName == "ForwardStandardShader.ps");
     }
@@ -65,7 +65,7 @@ namespace helengine.editor.tests.shaders {
 
             Assert.Equal("ForwardStandardShader", shaderAsset.Id);
             Assert.Equal(ShaderTargetNames.GetTargetName(target), shaderAsset.TargetName);
-            Assert.Equal(10, shaderAsset.Binaries.Length);
+            Assert.Equal(target == ShaderCompileTarget.Vulkan ? 16 : 10, shaderAsset.Binaries.Length);
             Assert.Contains(shaderAsset.Binaries, binary => binary.Stage == ShaderStage.Vertex && binary.ProgramName == "ForwardStandardShader.vs" && binary.Variant == "ForwardStandard");
             Assert.Contains(shaderAsset.Binaries, binary => binary.Stage == ShaderStage.Pixel && binary.ProgramName == "ForwardStandardShader.ps" && binary.Variant == "ForwardStandard");
             Assert.Contains(shaderAsset.Binaries, binary => binary.Stage == ShaderStage.Vertex && binary.ProgramName == "ForwardStandardShader.vs" && binary.Variant == "ForwardStandardShadowed");
