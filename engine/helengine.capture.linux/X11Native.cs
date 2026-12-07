@@ -30,6 +30,8 @@ static class X11Native {
     [DllImport("libX11.so.6")] internal static extern int XQueryTree(nint display,nuint window,out nuint root,out nuint parent,out nint children,out uint count);
     /// <summary>Converts a window-relative position into another window's coordinates (used for root-relative client origins).</summary>
     [DllImport("libX11.so.6")] internal static extern int XTranslateCoordinates(nint display,nuint source,nuint destination,int sourceX,int sourceY,out int destinationX,out int destinationY,out nuint child);
+    /// <summary>Resolves pixel values to their current colormap intensities (used for DirectColor ramps).</summary>
+    [DllImport("libX11.so.6")] internal static extern int XQueryColors(nint display,nuint colormap,[In,Out] X11Color[] colors,int count);
     /// <summary>Checks the Composite protocol version available on the chosen display.</summary>
     [DllImport("libXcomposite.so.1")] internal static extern int XCompositeQueryVersion(nint display,out int major,out int minor);
     /// <summary>Retains offscreen storage for the one selected window while preserving automatic presentation.</summary>

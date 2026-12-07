@@ -4,6 +4,10 @@ namespace helengine.capture.linux;
 sealed class X11WindowSource : ILinuxWindowSource {
     /// <summary>X11 protocol error code reported for a window identifier that no longer exists.</summary>
     const byte BadWindow=3;
+    /// <summary>X11 visual class whose channel fields are the displayed intensities.</summary>
+    const int TrueColor=4;
+    /// <summary>X11 visual class whose channel fields index per-channel colormap ramps.</summary>
+    const int DirectColor=5;
     /// <summary>Dedicated Xlib connection, closed when capture is disposed.</summary>
     nint Display;
     /// <summary>Exact caller-selected window; root drawables are rejected.</summary>
@@ -33,7 +37,7 @@ sealed class X11WindowSource : ILinuxWindowSource {
                 var attributes=ValidateWindow(trap,false);
                 Width=attributes.Width;Height=attributes.Height;VisualPointer=attributes.Visual;
                 Visual=Marshal.PtrToStructure<X11Visual>(VisualPointer);
-                if(Visual.Class!=4) { throw new NotSupportedException("Only X11 TrueColor window visuals are supported."); }
+                if(Visual.Class is not (TrueColor or DirectColor)) { throw new NotSupportedException("Only X11 TrueColor and DirectColor window visuals are supported."); }
                 X11Native.XCompositeRedirectWindow(Display,Window,0);trap.Check();
             } catch {
                 if(Display!=0) { X11Native.XCloseDisplay(Display);Display=0; }
@@ -59,7 +63,12 @@ sealed class X11WindowSource : ILinuxWindowSource {
                 var header=Marshal.PtrToStructure<X11ImageHeader>(image);
                 if(header.Width!=Width || header.Height!=Height || header.XOffset!=0 || header.Format!=2 || header.Data==0 || header.BytesPerLine<=0) { throw new InvalidDataException("X11 returned incompatible window image geometry or storage."); }
                 var pixels=new byte[checked(header.BytesPerLine*Height)];Marshal.Copy(header.Data,pixels,0,pixels.Length);
-                ValidateWindow(trap,true);
+                var current=ValidateWindow(trap,true);
+                if(Visual.Class==DirectColor) {
+                    // The ramps are read for every frame so gamma or palette changes made by the application show up immediately.
+                    var tables=X11ColormapReader.Read(Display,trap,current.Colormap,Visual);
+                    return X11RgbaConverter.ConvertDirectColor(pixels,Width,Height,header.BytesPerLine,header.BitsPerPixel,header.ByteOrder,(ulong)Visual.RedMask,(ulong)Visual.GreenMask,(ulong)Visual.BlueMask,tables);
+                }
                 return X11RgbaConverter.Convert(pixels,Width,Height,header.BytesPerLine,header.BitsPerPixel,header.ByteOrder,(ulong)Visual.RedMask,(ulong)Visual.GreenMask,(ulong)Visual.BlueMask);
             } finally {
                 if(image!=0) { X11Native.XDestroyImage(image); }

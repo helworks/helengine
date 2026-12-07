@@ -7,7 +7,7 @@ struct X11Visual {
     internal nint ExtensionData;
     /// <summary>Native visual identifier.</summary>
     internal nuint VisualId;
-    /// <summary>X11 visual class; only TrueColor is accepted.</summary>
+    /// <summary>X11 visual class; only TrueColor (4) and DirectColor (5) are accepted.</summary>
     internal int Class;
     /// <summary>Native red, green and blue channel masks.</summary>
     internal nuint RedMask,GreenMask,BlueMask;
