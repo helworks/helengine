@@ -11,6 +11,7 @@ namespace helengine.editor.tests.managers.project {
         readonly string SubmoduleRootPath;
         readonly string CacheRootPath;
 
+        /// <summary>Creates an isolated source repository so cache regressions exercise the real Git input inventory.</summary>
         public EngineCodegenToolProviderTests() {
             RootPath = Path.Combine(Path.GetTempPath(), "helengine-codegen-provider-tests", Guid.NewGuid().ToString("N"));
             EditorBaseDirectoryPath = Path.Combine(RootPath, "editor");
@@ -19,6 +20,17 @@ namespace helengine.editor.tests.managers.project {
             Directory.CreateDirectory(EditorBaseDirectoryPath);
             Directory.CreateDirectory(Path.Combine(SubmoduleRootPath, "codegen"));
             File.WriteAllText(Path.Combine(SubmoduleRootPath, "codegen", "codegen.csproj"), "<Project />");
+            System.Diagnostics.ProcessStartInfo startInfo = new() {
+                FileName = "git",
+                UseShellExecute = false
+            };
+            startInfo.ArgumentList.Add("init");
+            startInfo.ArgumentList.Add("--quiet");
+            startInfo.ArgumentList.Add(SubmoduleRootPath);
+            using System.Diagnostics.Process process = System.Diagnostics.Process.Start(startInfo)
+                ?? throw new InvalidOperationException("Could not initialize the source fingerprint fixture repository.");
+            process.WaitForExit();
+            Assert.Equal(0, process.ExitCode);
         }
 
         public void Dispose() {
@@ -46,6 +58,9 @@ namespace helengine.editor.tests.managers.project {
             public string LastOutputDirectoryPath = string.Empty;
             public bool ThrowOnReadCommit;
 
+            /// <summary>Simulates a failed publish after an executable has been written.</summary>
+            public bool ThrowOnPublish;
+
             public string ReadCommit(string submoduleRootPath) {
                 if (ThrowOnReadCommit) {
                     throw new InvalidOperationException("git is unavailable");
@@ -53,11 +68,19 @@ namespace helengine.editor.tests.managers.project {
                 return Commit;
             }
 
+            /// <inheritdoc />
+            public string ReadSourceFingerprint(string submoduleRootPath) {
+                return new DotNetEngineCodegenToolPublisher().ReadSourceFingerprint(submoduleRootPath);
+            }
+
             public void Publish(string codegenProjectPath, string outputDirectoryPath) {
                 PublishCallCount++;
                 LastOutputDirectoryPath = outputDirectoryPath;
                 Directory.CreateDirectory(outputDirectoryPath);
                 File.WriteAllText(Path.Combine(outputDirectoryPath, EngineCodegenToolProvider.ToolFileName), string.Empty);
+                if (ThrowOnPublish) {
+                    throw new InvalidOperationException("Publishing failed after writing the tool.");
+                }
             }
         }
 
@@ -125,7 +148,7 @@ namespace helengine.editor.tests.managers.project {
         }
 
         [Fact]
-        public void Resolve_WhenCachedBuildForCommitExists_DoesNotPublishAgain() {
+        public void Resolve_WhenCachedBuildHasNoSourceStamp_RepublishesIt() {
             FakePublisher publisher = new() { Commit = "deadbeef" };
             string cachedDirectoryPath = Path.Combine(CacheRootPath, "codegen", "deadbeef");
             Directory.CreateDirectory(cachedDirectoryPath);
@@ -135,7 +158,81 @@ namespace helengine.editor.tests.managers.project {
             string resolvedPath = provider.Resolve();
 
             Assert.Equal(Path.Combine(cachedDirectoryPath, EngineCodegenToolProvider.ToolFileName), resolvedPath);
-            Assert.Equal(0, publisher.PublishCallCount);
+            Assert.Equal(1, publisher.PublishCallCount);
+        }
+
+        /// <summary>Changes to source, build configuration and runtime templates invalidate a tool without changing its commit directory.</summary>
+        /// <param name="relativePath">Build input whose content changes under the same commit.</param>
+        [Theory]
+        [InlineData("codegen/Program.cs")]
+        [InlineData("codegen/codegen.csproj")]
+        [InlineData("Directory.Build.props")]
+        [InlineData("cs2.cpp/.net.cpp/runtime.hpp")]
+        public void Resolve_WhenSourceChangesWithoutCommitChange_RepublishesInSameDirectory(string relativePath) {
+            string inputPath = Path.Combine(SubmoduleRootPath, relativePath);
+            Directory.CreateDirectory(Path.GetDirectoryName(inputPath));
+            File.WriteAllText(inputPath, "before");
+            FakePublisher publisher = new();
+            EngineCodegenToolProvider provider = new(EditorBaseDirectoryPath, () => SubmoduleRootPath, CacheRootPath, publisher);
+            string firstPath = provider.Resolve();
+            File.WriteAllText(inputPath, "after");
+
+            string secondPath = provider.Resolve();
+
+            Assert.Equal(firstPath, secondPath);
+            Assert.Equal(2, publisher.PublishCallCount);
+        }
+
+        /// <summary>Identical input bytes reuse the successful publication even when file timestamps change.</summary>
+        [Fact]
+        public void Resolve_WhenSourceContentIsUnchanged_ReusesPublishedTool() {
+            string inputPath = Path.Combine(SubmoduleRootPath, "codegen", "Program.cs");
+            File.WriteAllText(inputPath, "unchanged");
+            FakePublisher publisher = new();
+            EngineCodegenToolProvider provider = new(EditorBaseDirectoryPath, () => SubmoduleRootPath, CacheRootPath, publisher);
+            string firstPath = provider.Resolve();
+            File.SetLastWriteTimeUtc(inputPath, DateTime.UtcNow.AddMinutes(1));
+
+            string secondPath = provider.Resolve();
+
+            Assert.Equal(firstPath, secondPath);
+            Assert.Equal(1, publisher.PublishCallCount);
+        }
+
+        /// <summary>Ignored compiler outputs do not invalidate the source stamp or trigger repeated publishing.</summary>
+        [Fact]
+        public void Resolve_WhenIgnoredBuildArtifactsChange_ReusesPublishedTool() {
+            File.WriteAllText(Path.Combine(SubmoduleRootPath, ".gitignore"), "bin/\nobj/\n");
+            FakePublisher publisher = new();
+            EngineCodegenToolProvider provider = new(EditorBaseDirectoryPath, () => SubmoduleRootPath, CacheRootPath, publisher);
+            string firstPath = provider.Resolve();
+            string outputPath = Path.Combine(SubmoduleRootPath, "codegen", "obj");
+            Directory.CreateDirectory(outputPath);
+            File.WriteAllText(Path.Combine(outputPath, "Program.g.cs"), "generated compiler output");
+
+            string secondPath = provider.Resolve();
+
+            Assert.Equal(firstPath, secondPath);
+            Assert.Equal(1, publisher.PublishCallCount);
+        }
+
+        /// <summary>A failed republish cannot reuse a partially overwritten executable, including after source reverts to its previously published content.</summary>
+        [Fact]
+        public void Resolve_WhenRepublishFails_DoesNotReuseOldExecutable() {
+            string inputPath = Path.Combine(SubmoduleRootPath, "codegen", "Program.cs");
+            File.WriteAllText(inputPath, "before");
+            FakePublisher publisher = new();
+            EngineCodegenToolProvider provider = new(EditorBaseDirectoryPath, () => SubmoduleRootPath, CacheRootPath, publisher);
+            string firstPath = provider.Resolve();
+            File.WriteAllText(inputPath, "after");
+            publisher.ThrowOnPublish = true;
+
+            Assert.Throws<InvalidOperationException>(() => provider.Resolve());
+            Assert.True(File.Exists(firstPath));
+            File.WriteAllText(inputPath, "before");
+            publisher.ThrowOnPublish = false;
+            Assert.Equal(firstPath, provider.Resolve());
+            Assert.Equal(3, publisher.PublishCallCount);
         }
 
         [Fact]
@@ -189,6 +286,11 @@ namespace helengine.editor.tests.managers.project {
                 return "abc123";
             }
 
+            /// <inheritdoc />
+            public string ReadSourceFingerprint(string submoduleRootPath) {
+                return new DotNetEngineCodegenToolPublisher().ReadSourceFingerprint(submoduleRootPath);
+            }
+
             public void Publish(string codegenProjectPath, string outputDirectoryPath) {
                 Directory.CreateDirectory(outputDirectoryPath);
             }
@@ -214,6 +316,11 @@ namespace helengine.editor.tests.managers.project {
 
             public string ReadCommit(string submoduleRootPath) {
                 return "abc123";
+            }
+
+            /// <inheritdoc />
+            public string ReadSourceFingerprint(string submoduleRootPath) {
+                return new DotNetEngineCodegenToolPublisher().ReadSourceFingerprint(submoduleRootPath);
             }
 
             public void Publish(string codegenProjectPath, string outputDirectoryPath) {

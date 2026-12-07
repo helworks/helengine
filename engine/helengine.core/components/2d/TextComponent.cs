@@ -3,7 +3,86 @@ namespace helengine {
     /// Renders text using a provided font asset via the 2D render manager.
     /// </summary>
     [RunInEditor]
-    public class TextComponent : Component, ITextDrawable2D, IAnchorSizeProvider {
+    public class TextComponent : Component, ITextDrawable2D, IAnchorSizeProvider, ISystemTextDrawable2D {
+        /// <summary>Stores the optional immutable system style; null preserves authored bitmap fonts.</summary>
+        [NativeOwnedMember] SystemTextStyle SystemTextStyleValue;
+        /// <summary>Stores the opt-in system raster clipping policy; bitmap fonts and unclipped authored defaults remain unchanged.</summary>
+        bool ClipSystemTextToSizeValue;
+        /// <summary>Runtime-only local raster-window origin used by scrolling controls; complete shaping and caret coordinates remain unchanged.</summary>
+        internal float2 SystemTextRasterOrigin {
+            get { return SystemTextRasterOriginValue; }
+            set { if (SystemTextRasterOriginValue.X == value.X && SystemTextRasterOriginValue.Y == value.Y) { return; } SystemTextRasterOriginValue = value; MarkTextRenderStateDirty(); }
+        }
+        /// <summary>Stores SystemTextRasterOrigin for equality-based render invalidation.</summary>
+        float2 SystemTextRasterOriginValue;
+        /// <summary>Gets or sets whether system raster pixels are restricted to the local Size box while complete shaping and caret metrics remain available.</summary>
+        [ScenePersistenceAppend(2)]
+        public bool ClipSystemTextToSize {
+            get { return ClipSystemTextToSizeValue; }
+            set {
+                if (ClipSystemTextToSizeValue == value) { return; }
+                ClipSystemTextToSizeValue = value;
+                MarkTextRenderStateDirty();
+            }
+        }
+        /// <summary>Lets existing controls center current shaped line metrics on every draw, including system text-size changes.</summary>
+        internal bool CenterSystemTextVertically {
+            get { return CenterSystemTextVerticallyValue; }
+            set { if (CenterSystemTextVerticallyValue == value) { return; } CenterSystemTextVerticallyValue = value; MarkTextRenderStateDirty(); }
+        }
+        /// <summary>Stores CenterSystemTextVertically for equality-based render invalidation.</summary>
+        bool CenterSystemTextVerticallyValue;
+        /// <summary>Gets or sets optional platform typography through the existing text renderer and viewport layout.</summary>
+        [ScenePersistenceIgnore]
+        [NativeBorrowedReturn]
+        public SystemTextStyle SystemTextStyle {
+            get { return SystemTextStyleValue; }
+            set {
+                if (ReferenceEquals(SystemTextStyleValue, value)) { return; }
+                if (value != null && SystemTextStyleValue != null && value.Role == SystemTextStyleValue.Role
+                    && value.Weight == SystemTextStyleValue.Weight && value.Rounded == SystemTextStyleValue.Rounded && value.PointSize == SystemTextStyleValue.PointSize) { return; }
+                SystemTextStyle replacement = value == null ? null : new SystemTextStyle(value.Role, value.Weight, value.Rounded, value.PointSize);
+                NativeOwnership.Release(ref SystemTextStyleValue);
+                SystemTextStyleValue = replacement;
+                MarkTextRenderStateDirty();
+            }
+        }
+        /// <summary>Gets or restores a scene-persistence snapshot; the append-only slot preserves older bitmap-font scene payloads.</summary>
+        [ScenePersistenceAppend(1)]
+        [NativeOwnedReturn]
+        public SystemTextSettings PersistedSystemTextStyle {
+            get {
+                if (SystemTextStyleValue == null) { return null; }
+                return new SystemTextSettings {
+                    Role = SystemTextStyleValue.Role,
+                    Weight = SystemTextStyleValue.Weight,
+                    Rounded = SystemTextStyleValue.Rounded,
+                    PointSize = SystemTextStyleValue.PointSize
+                };
+            }
+            set {
+                SystemTextStyle replacement = value == null ? null : new SystemTextStyle(value.Role, value.Weight, value.Rounded, value.PointSize);
+                NativeOwnership.Release(ref SystemTextStyleValue);
+                SystemTextStyleValue = replacement;
+                MarkTextRenderStateDirty();
+            }
+        }
+        /// <summary>Gets borrowed shaped metrics valid only until the backend's next layout request or invalidation; callers must copy needed values immediately.</summary>
+        [NativeBorrowedReturn]
+        public ISystemTextLayout MeasureSystemText() {
+            if (SystemTextStyleValue == null || OwnerCore == null || OwnerCore.RenderManager2D == null || OwnerCore.RenderManager2D.SystemTextBackend == null) {
+                throw new NotSupportedException("System typography requires an attached component and a host system-text backend.");
+            }
+            if (ClipSystemTextToSizeValue) {
+                return OwnerCore.RenderManager2D.SystemTextBackend.LayoutClipped(Text, SystemTextStyleValue, (float)FontScale, Size.X, WrapText, Alignment, new float4(SystemTextRasterOrigin.X, SystemTextRasterOrigin.Y, Size.X, Size.Y));
+            }
+            return OwnerCore.RenderManager2D.SystemTextBackend.Layout(Text, SystemTextStyleValue, (float)FontScale, Size.X, WrapText, Alignment);
+        }
+        /// <summary>Releases the component-owned immutable style before ordinary component teardown.</summary>
+        public override void Dispose() {
+            NativeOwnership.Release(ref SystemTextStyleValue);
+            base.Dispose();
+        }
         /// <summary>
         /// Stores the current text content so selection state can clamp itself when the text changes.
         /// </summary>
@@ -100,7 +179,12 @@ namespace helengine {
         /// Gets or sets an optional pre-rendered texture backing this text.
         /// </summary>
         [ScenePersistenceIgnore]
-        public RuntimeTexture Texture { get; set; }
+        public RuntimeTexture Texture {
+            get { return TextureValue; }
+            set { if (ReferenceEquals(TextureValue, value)) { return; } TextureValue = value; MarkTextRenderStateDirty(); }
+        }
+        /// <summary>Stores Texture for equality-based render invalidation.</summary>
+        RuntimeTexture TextureValue;
 
         /// <summary>
         /// Gets or sets the rotation applied during rendering.
@@ -359,7 +443,12 @@ namespace helengine {
         /// <summary>
         /// Gets or sets a value indicating whether scene packaging should bake this authored text into a sprite-backed runtime component.
         /// </summary>
-        public bool ConvertTextToSprite { get; set; }
+        public bool ConvertTextToSprite {
+            get { return ConvertTextToSpriteValue; }
+            set { if (ConvertTextToSpriteValue == value) { return; } ConvertTextToSpriteValue = value; MarkTextRenderStateDirty(); }
+        }
+        /// <summary>Stores ConvertTextToSprite for equality-based render invalidation.</summary>
+        bool ConvertTextToSpriteValue;
 
         /// <summary>
         /// Gets or sets a value indicating whether mouse and keyboard selection is enabled for this text component.
@@ -565,6 +654,7 @@ namespace helengine {
         /// Advances the render-state version so platform backends can skip re-submitting unchanged text data.
         /// </summary>
         void MarkTextRenderStateDirty() {
+            InvalidateVisual2D();
             if (TextRenderStateVersionValue == int.MaxValue) {
                 TextRenderStateVersionValue = 1;
                 return;

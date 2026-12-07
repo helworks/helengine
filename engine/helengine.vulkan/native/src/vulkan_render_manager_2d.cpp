@@ -79,6 +79,11 @@ void VulkanRenderManager2D::RenderCamera(::ICamera* camera) {
     if (width > 0 && height > 0 && width <= 1 && height <= 1) { x *= Renderer.GetWidth(); y *= Renderer.GetHeight(); width *= Renderer.GetWidth(); height *= Renderer.GetHeight(); }
     if (width <= 0 || height <= 0) { x = y = 0; width = static_cast<float>(Renderer.GetWidth()); height = static_cast<float>(Renderer.GetHeight()); }
     Renderer.PushClip(x,y,width,height);
+    DrawCommands(commands);
+    Renderer.PopClip();
+}
+
+void VulkanRenderManager2D::DrawCommands(::RenderCommandList2D* commands) {
     for (int32_t index = 0; index < commands->get_Count(); ++index) {
         const auto type = commands->GetCommandType(index);
         if (type == ::RenderCommand2DType::ClipPush) {
@@ -97,7 +102,6 @@ void VulkanRenderManager2D::RenderCamera(::ICamera* camera) {
                 {fill.X/255.0f,fill.Y/255.0f,fill.Z/255.0f,fill.W/255.0f},{border.X/255.0f,border.Y/255.0f,border.Z/255.0f,border.W/255.0f});
         } else { throw std::runtime_error("Unknown generated 2D command type: " + std::to_string(static_cast<int>(type))); }
     }
-    Renderer.PopClip();
 }
 
 void VulkanRenderManager2D::DrawSprite(::ISpriteDrawable2D*) { throw std::logic_error("Linux sprites must be rendered through RenderCommandListBuilder2D."); }

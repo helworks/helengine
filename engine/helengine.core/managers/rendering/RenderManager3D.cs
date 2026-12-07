@@ -8,6 +8,10 @@ namespace helengine {
         /// </summary>
         public const double SquarePixelAspect = 1d;
 
+        /// <summary>Releases retained color resources before a camera leaves the object manager.
+        /// Backends without retained layers keep the direct rendering path and need no cleanup.</summary>
+        public virtual void ReleaseCameraColorCache(ICamera camera) { }
+
         /// <summary>
         /// Stores each registered host window's client size independently of the primary window.
         /// </summary>
@@ -354,6 +358,17 @@ namespace helengine {
             }
 
             throw new NotSupportedException("This renderer does not support platform-owned cooked model creation.");
+        }
+
+        /// <summary>Creates a sampleable target whose complete mip chain is regenerated after each camera pass.</summary>
+        public virtual RenderTarget CreateMipmappedRenderTarget(int width, int height) {
+            throw new NotSupportedException("This renderer does not support mipmapped camera targets.");
+        }
+
+        /// <summary>Creates an owned, two-sided transparent material borrowing a premultiplied texture; dispose before releasing the texture.</summary>
+        [NativeOwnedReturn]
+        public virtual RuntimeMaterial CreateTextureLayerMaterial([NativeRetainsBorrow] RuntimeTexture texture) {
+            throw new NotSupportedException("This renderer does not support transparent texture layers.");
         }
 
         /// <summary>

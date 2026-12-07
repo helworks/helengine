@@ -9,6 +9,7 @@
 #include <vulkan/vulkan.h>
 
 class ICamera;
+class RenderCommandList2D;
 namespace helengine::vulkan {
 class VulkanRenderer2D;
 /// <summary>Consumes the generated engine's retained 2D command list without updating components or altering sprite pivots and glyph layout.</summary>
@@ -30,6 +31,8 @@ public:
     void Dispose() override;
     /// <summary>Builds and consumes one camera's generated command list in retained order during an active native frame.</summary>
     void RenderCamera(::ICamera* camera);
+    /// <summary>Consumes retained commands in the active full-target frame without rebuilding a camera queue.</summary>
+    void DrawCommands(::RenderCommandList2D* commands);
     /// <summary>Applies the build-selected retained text metadata budget before any generated camera commands are built.</summary>
     void SetTextCommandReuseMemoryBudgetBytes(int32_t budget);
     /// <summary>Borrows a live engine texture's descriptor for the same-device 3D material pass without transferring texture ownership.</summary>

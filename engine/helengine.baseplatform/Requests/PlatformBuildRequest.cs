@@ -59,6 +59,7 @@ namespace helengine.baseplatform.Requests {
         /// <param name="selectedEnvironmentId">The selected editor/cooker environment identifier.</param>
         /// <param name="nativeObjectCacheRoot">Optional persistent native object root for this project, platform, and profile.</param>
         /// <param name="executionScope">How much of the build pipeline to run; <see cref="PlatformBuildExecutionScope.AssetsOnly"/> stops after cooking content.</param>
+        /// <param name="nativeIncludeDirectories">Optional existing absolute native header directories captured for compilation.</param>
         /// <exception cref="ArgumentNullException">Thrown when the manifest, target variants, cook profiles, or filesystem roots are missing.</exception>
         /// <exception cref="ArgumentException">Thrown when any required string value is missing or a referenced cook profile is unavailable.</exception>
         public PlatformBuildRequest(
@@ -78,7 +79,8 @@ namespace helengine.baseplatform.Requests {
             string selectedStorageProfileId = "",
             string selectedEnvironmentId = "release",
             string nativeObjectCacheRoot = "",
-            PlatformBuildExecutionScope executionScope = PlatformBuildExecutionScope.Full) {
+            PlatformBuildExecutionScope executionScope = PlatformBuildExecutionScope.Full,
+            IReadOnlyList<string> nativeIncludeDirectories = null) {
             if (manifest == null) {
                 throw new ArgumentNullException(nameof(manifest));
             } else if (targetVariants == null) {
@@ -145,9 +147,11 @@ namespace helengine.baseplatform.Requests {
             SelectedEnvironmentId = string.IsNullOrWhiteSpace(selectedEnvironmentId) ? "release" : selectedEnvironmentId.Trim();
             NativeObjectCacheRoot = nativeObjectCacheRoot ?? string.Empty;
             ExecutionScope = executionScope;
+            NativeIncludeDirectories = CaptureNativeIncludeDirectories(nativeIncludeDirectories);
         }
 
         /// <summary>Creates a package request carrying the exact immutable SDK snapshot already used by shader cooking.</summary>
+        /// <param name="nativeIncludeDirectories">Optional existing absolute native header directories shared with the platform builder.</param>
         public PlatformBuildRequest(
             Builders.PlatformCookContext cookContext,
             PlatformBuildManifest manifest,
@@ -166,11 +170,12 @@ namespace helengine.baseplatform.Requests {
             string selectedStorageProfileId = "",
             string selectedEnvironmentId = "release",
             string nativeObjectCacheRoot = "",
-            PlatformBuildExecutionScope executionScope = PlatformBuildExecutionScope.Full)
+            PlatformBuildExecutionScope executionScope = PlatformBuildExecutionScope.Full,
+            IReadOnlyList<string> nativeIncludeDirectories = null)
             : this(manifest, targetVariants, cookProfiles, outputRoot, workingRoot, selectedBuildProfileId,
                 selectedGraphicsProfileId, selectedCodegenProfileId, selectedBuildOptionValues,
                 selectedGraphicsOptionValues, selectedCodegenOptionValues, generatedCoreCppRootPath,
-                selectedMediaProfileId, selectedStorageProfileId, selectedEnvironmentId, nativeObjectCacheRoot, executionScope) {
+                selectedMediaProfileId, selectedStorageProfileId, selectedEnvironmentId, nativeObjectCacheRoot, executionScope, nativeIncludeDirectories) {
             CookContext = cookContext ?? throw new ArgumentNullException(nameof(cookContext));
         }
 
@@ -264,5 +269,28 @@ namespace helengine.baseplatform.Requests {
         /// Gets how much of the build pipeline this request runs; full unless the caller asked for an assets-only cook.
         /// </summary>
         public PlatformBuildExecutionScope ExecutionScope { get; }
+
+        /// <summary>Gets the validated absolute header roots explicitly supplied to native compilation; an empty list is valid for projects without native headers.</summary>
+        public IReadOnlyList<string> NativeIncludeDirectories { get; }
+
+        /// <summary>Captures optional native header roots without allowing caller mutation or implicit working-directory resolution.</summary>
+        /// <param name="directories">Optional explicit native include roots.</param>
+        /// <returns>A read-only snapshot of existing absolute directories, or an empty list when none were supplied.</returns>
+        static IReadOnlyList<string> CaptureNativeIncludeDirectories(IReadOnlyList<string> directories) {
+            if (directories == null) { return Array.Empty<string>(); }
+            List<string> captured = new();
+            foreach (string directory in directories) {
+                if (string.IsNullOrWhiteSpace(directory) || !Path.IsPathFullyQualified(directory)) {
+                    throw new ArgumentException("Native include directories must be nonempty absolute paths.", nameof(directories));
+                }
+                string fullPath = Path.GetFullPath(directory);
+                if (!Directory.Exists(fullPath)) {
+                    throw new DirectoryNotFoundException("Native include directory does not exist: " + fullPath);
+                }
+                captured.Add(fullPath);
+            }
+            return captured.AsReadOnly();
+        }
+
     }
 }

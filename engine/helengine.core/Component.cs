@@ -29,6 +29,13 @@ namespace helengine {
         /// </summary>
         public Entity Parent { get; private set; }
 
+        /// <summary>Invalidates retained UI passes that can see this component; detached and hidden components remain inert.</summary>
+        protected void InvalidateVisual2D() {
+            if (Parent != null && Parent.IsHierarchyEnabled) {
+                OwnerCore.ObjectManager.InvalidateRender2D(Parent.LayerMask);
+            }
+        }
+
         /// <summary>
         /// Gets the core that owns the parent entity and all component lifecycle resources.
         /// </summary>

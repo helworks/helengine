@@ -230,7 +230,8 @@ void VulkanRenderManager3D::Draw() {
         if (registered) { for (int32_t index=0;index<registered->get_Count();++index) { auto* camera = (*registered)[index]; if (camera && camera->get_Parent() && camera->get_Parent()->get_IsHierarchyEnabled() && IsCameraVisibleInWindow(camera,handle)) { cameras.push_back(camera); } } }
         std::stable_sort(cameras.begin(),cameras.end(),[](auto* left,auto* right) { return left->get_CameraDrawOrder() < right->get_CameraDrawOrder(); });
         bool initialized=false,completeSceneCameraRendered=false;
-        for (auto* camera : cameras) {
+        for (size_t cameraIndex=0;cameraIndex<cameras.size();++cameraIndex) {
+            auto* camera=cameras[cameraIndex];
             if (camera->get_RenderTarget()) { throw std::runtime_error("Linux native offscreen camera RenderTarget resources are not implemented."); }
             auto settings=camera->get_ClearSettings(); auto color=settings.ClearColor;
             const float alpha=TransparentOutputs.at(handle)?std::clamp(color.W.ToSingle(),0.0f,1.0f):1.0f;
@@ -295,13 +296,22 @@ void VulkanRenderManager3D::Draw() {
             }
             const auto overlayStart=std::chrono::steady_clock::now();
             VulkanFrameTraceScope overlayBuildTrace("Overlay.Build");
-            Bridge.RenderCamera(camera); LastDrawCalls+=static_cast<int32_t>(Renderer.GetQueuedDrawCount());
+            Bridge.RenderCamera(camera);
             overlayBuildTrace.Finish();
-            LastPixels=Renderer.EndFrame(ReadbackEnabled); initialized=true;
+            initialized=true;
+            if (cameraIndex+1<cameras.size()) { LastDrawCalls+=static_cast<int32_t>(Renderer.GetQueuedDrawCount()); LastPixels=Renderer.EndFrame(ReadbackEnabled); }
             if(std::getenv("HELENGINE_LINUX_FRAME_TIMINGS")) { std::cout << "overlay_readback_ms=" << std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-overlayStart).count() << std::endl; }
             completeSceneCameraRendered=completeSceneCameraRendered || IsCompletedSceneCamera(camera,completedRoots);
         }
-        if (!initialized) { Renderer.BeginFrame({0,0,0,TransparentOutputs.at(handle)?0.0f:1.0f}); LastPixels=Renderer.EndFrame(ReadbackEnabled); }
+        if (!initialized) { Renderer.BeginFrame({0,0,0,TransparentOutputs.at(handle)?0.0f:1.0f}); }
+        // Keep the final UI pass open so the debug indicator shares its readback and layout transition.
+        if (auto* commands=Bridge.BuildDebugBuildIndicatorCommands(static_cast<int32_t>(Renderer.GetWidth()),static_cast<int32_t>(Renderer.GetHeight()))) {
+            Renderer.PushClip(0,0,static_cast<float>(Renderer.GetWidth()),static_cast<float>(Renderer.GetHeight()));
+            Bridge.DrawCommands(commands);
+            Renderer.PopClip();
+        }
+        LastDrawCalls+=static_cast<int32_t>(Renderer.GetQueuedDrawCount());
+        LastPixels=Renderer.EndFrame(ReadbackEnabled);
         OutputPixels.at(handle)=LastPixels;
         OutputReadiness.at(handle)=completeSceneCameraRendered;
     }

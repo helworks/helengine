@@ -85,7 +85,7 @@ cbuffer EmissiveColorBuffer : register(b7)
     float4 emissiveColorValue;
 };
 
-#if defined(HEL_API_WEBGPU)
+#if defined(HEL_API_WEBGPU) || defined(HEL_API_PS3)
 Texture2D<float> shadowAtlasTexture : register(t1);
 SamplerComparisonState shadowAtlasSampler : register(s1);
 #else
@@ -278,7 +278,7 @@ float3 EvaluateForwardLight(
                 {
                     float2 atlasUv = shadowAtlasRect.xy + (shadowUv * shadowAtlasRect.zw);
                     float shadowBias = 0.0015f;
-#if defined(HEL_API_WEBGPU)
+#if defined(HEL_API_WEBGPU) || defined(HEL_API_PS3)
                     float shadowVisibility = shadowAtlasTexture.SampleCmpLevelZero(shadowAtlasSampler, atlasUv, shadowNdc.z - shadowBias);
 #else
                     float sampledDepth = shadowAtlasTexture.SampleLevel(shadowAtlasSampler, atlasUv, 0.0f).r;
@@ -395,6 +395,9 @@ float4 PS(PS_IN input) : SV_Target
 {
     float4 sampledDiffuseTexture = DiffuseTexture.Sample(DiffuseTextureSampler, input.texCoord);
     float4 sampledBaseColor = sampledDiffuseTexture * baseColor;
+    // Unlit surfaces display their own texture/tint at full strength, independent of scene lights.
+    // Keep the normal alpha contract; adding emissive to the lit base would brighten UI twice.
+    if (materialFlags.w == 1.0f) { return sampledBaseColor; }
 #if defined(HELENGINE_WIIU_DIRECTIONAL_SHADOWS_ONLY) && !defined(HELENGINE_STANDARD_SHADOWED)
     if (materialFlags.w == -123456.0f)
     {

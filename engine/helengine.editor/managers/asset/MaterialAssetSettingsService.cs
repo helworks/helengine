@@ -96,6 +96,11 @@ namespace helengine.editor {
         const string PixelProgramFieldId = "pixel-program";
 
         /// <summary>
+        /// Optional field id selecting an authored variant within a custom shader package.
+        /// </summary>
+        const string VariantFieldId = "variant";
+
+        /// <summary>
         /// Field id used by shader-backed schemas to toggle custom shader overrides.
         /// </summary>
         const string UseCustomShaderFieldId = "use-custom-shader";
@@ -612,7 +617,7 @@ namespace helengine.editor {
                     changed |= ApplyCustomShaderMirroredField(fieldValues, ShaderAssetIdFieldId, shaderMaterialAsset.ShaderAssetId, StandardShaderAssetId, value => shaderMaterialAsset.ShaderAssetId = value);
                     changed |= ApplyCustomShaderMirroredField(fieldValues, VertexProgramFieldId, shaderMaterialAsset.VertexProgram, StandardVertexProgramName, value => shaderMaterialAsset.VertexProgram = value);
                     changed |= ApplyCustomShaderMirroredField(fieldValues, PixelProgramFieldId, shaderMaterialAsset.PixelProgram, StandardPixelProgramName, value => shaderMaterialAsset.PixelProgram = value);
-                    changed |= ApplyMaterialVariant(shaderMaterialAsset, StandardShaderVariantName);
+                    changed |= ApplyCustomShaderMirroredField(fieldValues, VariantFieldId, shaderMaterialAsset.Variant, StandardShaderVariantName, value => shaderMaterialAsset.Variant = value);
                 } else {
                     changed |= ApplyStandardShaderMirroredFields(shaderMaterialAsset);
                     changed |= ApplyMaterialVariant(shaderMaterialAsset, StandardShaderVariantName);
@@ -1900,11 +1905,16 @@ namespace helengine.editor {
                 throw new InvalidOperationException("Standard material emissive color must use #RRGGBB or #RRGGBBAA.");
             }
 
+            float intensity = 1f;
+            if (fieldValues.TryGetValue("emissive-intensity", out string serializedIntensity)
+                && !float.TryParse(serializedIntensity, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out intensity)) {
+                throw new InvalidOperationException("Standard material emissive intensity must be a finite nonnegative number.");
+            }
             return StandardMaterialEmissiveColorDefaults.CreateConstantBufferData(new float4(
                 parsedColor.X / 255f,
                 parsedColor.Y / 255f,
                 parsedColor.Z / 255f,
-                parsedColor.W / 255f));
+                parsedColor.W / 255f), intensity);
         }
 
 

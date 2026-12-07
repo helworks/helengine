@@ -917,6 +917,7 @@ namespace helengine.editor {
                 foreach (SceneAssetReference intermediate in rewrittenSaveState.EnumerateAssetReferences()) ReferenceSelection.RememberIntermediate(intermediate);
             }
             RewriteCpuReadableModelReferenceMembers(schema, component, buildRootPath);
+            RewriteRegisteredAssetReferenceMembers(schema, component, buildRootPath);
             ModelGpuReductionProfile gpuProfile = component is MeshComponent ? ResolveMeshGpuReductionProfile(saveState, sourceRecord, targetPath) : new ModelGpuReductionProfile();
             SceneAssetReference originalModelReference = null;
             if (saveState != null) saveState.TryGetAssetReference(nameof(MeshComponent.Model), out originalModelReference);
@@ -1022,6 +1023,46 @@ namespace helengine.editor {
             }
             for (int index = 0; index < count; index++) { walker.ReadValue(reader, schema.Members[index].ValueType); }
             if (stream.Position != stream.Length) throw new InvalidOperationException("Component dependency selection encountered trailing ordinal data.");
+        }
+
+        /// <summary>Routes direct file references through their registered cookers before component payloads and dependency closures are finalized.</summary>
+        /// <param name="schema">Reflected members of the component being packaged.</param>
+        /// <param name="component">Temporary component whose direct references receive packaged paths.</param>
+        /// <param name="buildRootPath">Current runtime content output root.</param>
+        void RewriteRegisteredAssetReferenceMembers(ScriptComponentReflectionSchema schema, Component component, string buildRootPath) {
+            foreach (ScriptComponentReflectionMember member in schema.Members) {
+                if (member.HasAttribute<CpuReadableModelReferenceAttribute>()) continue;
+                if (member.ValueType == typeof(SceneAssetReference)) {
+                    member.SetValue(component, RewriteRegisteredAssetReference(member.GetValue(component) as SceneAssetReference, buildRootPath));
+                } else if (member.ValueType == typeof(SceneAssetReference[])) {
+                    SceneAssetReference[] source = member.GetValue(component) as SceneAssetReference[];
+                    if (source == null) continue;
+                    SceneAssetReference[] packaged = new SceneAssetReference[source.Length];
+                    for (int index = 0; index < source.Length; index++) {
+                        packaged[index] = RewriteRegisteredAssetReference(source[index], buildRootPath);
+                    }
+                    member.SetValue(component, packaged);
+                }
+            }
+        }
+
+        /// <summary>Cooks an explicitly registered file type while preserving references handled by the existing typed asset paths.</summary>
+        /// <param name="reference">Direct authored component reference, possibly null.</param>
+        /// <param name="buildRootPath">Current runtime content output root.</param>
+        /// <returns>The cooker-produced runtime reference or the unchanged reference when no cooker claims it.</returns>
+        SceneAssetReference RewriteRegisteredAssetReference(SceneAssetReference reference, string buildRootPath) {
+            if (reference == null || reference.SourceKind != SceneAssetReferenceSourceKind.FileSystem) return reference;
+            string fullPath = ResolveProjectAssetPath(reference.RelativePath);
+            string extension = Path.GetExtension(fullPath);
+            IPackagedAssetCooker cooker = AssetImportManager.ImporterRegistry.FindPackagedAssetCooker(extension);
+            if (cooker == null) return reference;
+            PackagedAssetCookContext context = new PackagedAssetCookContext(
+                fullPath, buildRootPath, TargetPlatformId, SelectedEnvironmentId,
+                (path, asset) => WriteAsset(path, asset),
+                path => CreateFileSystemReference(path),
+                (path, bytes) => WriteBytes(path, bytes));
+            return cooker.Cook(reference, context)
+                ?? throw new InvalidOperationException($"Packaged asset cooker for '{extension}' returned no reference for '{reference.RelativePath}'.");
         }
 
         /// <summary>
@@ -1890,6 +1931,25 @@ namespace helengine.editor {
             return CreateFileSystemReference(cookedRelativePath);
         }
 
+        /// <summary>Packages only page files referenced by the font; does not embed their pixels in its metadata.</summary>
+        void CopyFontPages(FontAsset font, string buildRootPath) {
+            if (font.Pages == null || font.Pages.Length == 0) { return; }
+            if (!string.Equals(TargetPlatformId, "windows", StringComparison.OrdinalIgnoreCase)) {
+                throw new NotSupportedException("Optional font pages currently require the Windows renderer; export a single-page font for this target.");
+            }
+            FontPage[] pages = new FontPage[font.Pages.Length];
+            for (int index = 0; index < pages.Length; index++) {
+                FontPage page = font.Pages[index];
+                string source = ResolveProjectAssetPath(page.TexturePath);
+                string relative = "cooked/" + page.TexturePath;
+                string target = Path.Combine(buildRootPath, relative.Replace('/', Path.DirectorySeparatorChar));
+                Directory.CreateDirectory(Path.GetDirectoryName(target));
+                File.Copy(source, target, true);
+                pages[index] = new FontPage(ResolveRuntimeReferencePath(relative), page.Width, page.Height);
+            }
+            font.Pages = pages;
+        }
+
         /// <summary>
         /// Rewrites one file-backed source font reference into a cooked packaged font reference.
         /// </summary>
@@ -1903,6 +1963,7 @@ namespace helengine.editor {
                 string cookedAtlasTextureRelativePath = BuildCookedFontAtlasTextureRelativePath(reference.RelativePath);
                 if (string.Equals(Path.GetExtension(reference.RelativePath), ".hefont", StringComparison.OrdinalIgnoreCase)) {
                     FontAsset sourceFontAsset = LoadPackagedFontAssetForPackaging(sourcePath);
+                    CopyFontPages(sourceFontAsset, buildRootPath);
                     string generatedAtlasSourceFullPath = WriteGeneratedPackagedFontAtlasSource(buildRootPath, reference.RelativePath, sourceFontAsset);
                     FontAsset packagedFontAsset = PrepareFontAssetForExternalCookedAtlas(sourceFontAsset, cookedAtlasTextureRelativePath);
                     WriteFontAsset(Path.Combine(buildRootPath, cookedRelativePath), packagedFontAsset);
@@ -1916,6 +1977,7 @@ namespace helengine.editor {
                 AssetImportSettings settings = AssetImportManager.LoadOrCreateImportSettings(sourcePath);
                 EditorPlatformFontVariantCacheResult fontVariant = PlatformFontVariantCacheService.ResolveVariant(sourcePath, TargetPlatformId);
                 FontAsset cachedFontAsset = LoadPackagedFontAssetForPackaging(fontVariant.CachedFontAssetPath);
+                CopyFontPages(cachedFontAsset, buildRootPath);
                 FontAsset cachedPackagedFontAsset = PrepareFontAssetForExternalCookedAtlas(cachedFontAsset, cookedAtlasTextureRelativePath);
                 WriteFontAsset(Path.Combine(buildRootPath, cookedRelativePath), cachedPackagedFontAsset);
                 RememberFontCookWorkItem(fontVariant.CachedAtlasTextureAssetPath, cookedAtlasTextureRelativePath, settings, AssetImportManager.ProjectRootPath);
@@ -1923,11 +1985,16 @@ namespace helengine.editor {
             }
 
             if (string.Equals(Path.GetExtension(reference.RelativePath), ".hefont", StringComparison.OrdinalIgnoreCase)) {
-                CopyFile(sourcePath, Path.Combine(buildRootPath, cookedRelativePath));
+                using FontAsset storedFont = LoadPackagedFontAssetForPackaging(sourcePath);
+                if (storedFont.Pages != null && storedFont.Pages.Length > 0) {
+                    CopyFontPages(storedFont, buildRootPath);
+                    WriteFontAsset(Path.Combine(buildRootPath, cookedRelativePath), storedFont);
+                } else { CopyFile(sourcePath, Path.Combine(buildRootPath, cookedRelativePath)); }
                 return CreateFontFileReference(cookedRelativePath);
             }
 
             FontAsset fontAsset = LoadImportedFontAssetForPackaging(reference, sourcePath);
+            CopyFontPages(fontAsset, buildRootPath);
             WriteFontAsset(Path.Combine(buildRootPath, cookedRelativePath), fontAsset);
             return CreateFontFileReference(cookedRelativePath);
         }
@@ -2012,7 +2079,9 @@ namespace helengine.editor {
                 fontAsset.AtlasWidth,
                 fontAsset.AtlasHeight) {
                     SourceTextureAsset = null,
-                CookedAtlasTextureRelativePath = ResolveRuntimeReferencePath(cookedAtlasTextureRelativePath)
+                CookedAtlasTextureRelativePath = ResolveRuntimeReferencePath(cookedAtlasTextureRelativePath),
+                    Pages = FontPage.Copy(fontAsset.Pages),
+                    PageBudgetBytes = fontAsset.PageBudgetBytes
             };
         }
 
@@ -2818,6 +2887,8 @@ namespace helengine.editor {
                     fieldValues[VertexProgramFieldId] = StandardVertexProgramName;
                     fieldValues[PixelProgramFieldId] = StandardPixelProgramName;
                 }
+            } else if (IsStandardShaderSchema(materialSettings.SchemaId) && useCustomShader) {
+                fieldValues[VariantFieldId] = materialAsset.Variant;
             } else {
                 fieldValues[VariantFieldId] = MeshVariantName;
             }
@@ -2962,9 +3033,8 @@ namespace helengine.editor {
         /// <summary>Packages the original engine Standard material through the selected builder while preserving its declared shadow flags.</summary>
         /// <param name="buildRootPath">Root receiving the generated material and any shared shader payload.</param>
         void EnsureGeneratedStandardMaterialAssets(string buildRootPath) {
-            string shaderAssetId = EnsureStandardShaderAsset(buildRootPath);
-
             if (MaterialBuilder == null) {
+                string shaderAssetId = EnsureStandardShaderAsset(buildRootPath);
                 ShaderMaterialAsset materialAsset = new ShaderMaterialAsset {
                     Id = "Engine.Materials.Standard.material",
                     ShaderAssetId = shaderAssetId,
@@ -3006,6 +3076,14 @@ namespace helengine.editor {
                 SelectedGraphicsProfileId,
                 standardMaterialSettings.SchemaId,
                 standardMaterialFieldValues, NumericPolicy));
+            // Platform-owned materials need no generic shader. Only materialize the
+            // built-in shader when the producer actually declares it as a dependency.
+            foreach (PlatformShaderDependency dependency in cookResult.ReferencedShaderDependencies) {
+                if (dependency != null && string.Equals(dependency.ShaderAssetId, StandardShaderAssetId, StringComparison.Ordinal)) {
+                    EnsureStandardShaderAsset(buildRootPath);
+                    break;
+                }
+            }
             RememberReferencedShaderDependencies(cookResult.ReferencedShaderDependencies);
             WriteBytes(Path.Combine(buildRootPath, StandardGeneratedMaterialRelativePath), cookResult.CookedMaterialBytes);
             ReportMaterialOutput(StandardGeneratedMaterialRelativePath, StandardGeneratedMaterialAssetId);
