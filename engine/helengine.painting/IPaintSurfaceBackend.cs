@@ -7,6 +7,8 @@ namespace helengine.painting {
         void Suspend();
         /// <summary>Queues a transparent reset at a content revision without blocking the caller.</summary>
         void Reset(long revision);
+        /// <summary>Replaces pending content with an exact premultiplied RGBA8 base; copies bytes before returning, without CPU/GPU waits.</summary>
+        void RestoreRaster([NativeNoEscape] byte[] pixels,int width,int height,long revision);
         /// <summary>Copies document-space stamps before returning; the backend applies its explicit canvas pixel scale.</summary>
         void Append([NativeNoEscape] PaintStamp[] stamps,int count,PaintBlendMode mode,long revision);
         /// <summary>Submits queued paint commands and returns an owned status ticket without waiting for the GPU.</summary>

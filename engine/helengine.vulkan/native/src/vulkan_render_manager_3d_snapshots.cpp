@@ -8,6 +8,7 @@
 #include "vulkan_render_manager_2d.hpp"
 #include <stdexcept>
 #include <algorithm>
+#include <cstring>
 
 namespace helengine::vulkan {
 std::shared_ptr<const VulkanMeshMaterialSnapshot> VulkanRenderManager3D::BuildMaterialSnapshot(::ShaderRuntimeMaterial* material,::float4x4 world,const std::string& worldKey,std::array<std::vector<uint8_t>,4>& worldTransforms,std::array<std::vector<uint8_t>,4>& identityTransforms) {
@@ -27,10 +28,52 @@ std::shared_ptr<const VulkanMeshMaterialSnapshot> VulkanRenderManager3D::BuildMa
         VulkanRootMaterialCache::Payload propertyCopies;
         if(captureProperties) { propertyCopies.Constants.reserve(found->second.UniformBindingCount); propertyCopies.Textures.reserve(found->second.Bindings.size()-found->second.UniformBindingCount); }
         const bool supported=found->second.SupportsBatching&&!material->get_SupportsNormalMapping();
-        const auto prepared=preparedCache.Read(cachedProperties!=nullptr,supported,Batcher!=nullptr);
+        const bool separated=found->second.SceneVariant && !material->get_SupportsNormalMapping();
+        auto prepared=preparedCache.Read(cachedProperties!=nullptr,supported,Batcher!=nullptr,separated);
         const size_t flags=(material->get_ReceivesShadows()?1:0)|(material->get_SupportsEmissive()?2:0);
         const auto cameraGeneration=CameraPreparation.Get();
         const auto resourceRevision=Renderer.GetContext().GetSampledResourceRevision();
+        if(separated) {
+            if(!ActiveSceneObject) PrepareSceneObject(CurrentSceneDrawable,CurrentSceneEntityId,world,worldKey);
+            if(prepared && preparedCache.MatchesMaterialDependencies(resourceRevision,flags)) {
+                VulkanFrameTraceScope hit("Material.PreparedDependencyHit");hit.AddItems(1);return prepared;
+            }
+            preparedCache.InvalidateDependencies();
+            const auto& resource=*found->second.SceneVariant;
+            std::vector<VulkanMeshRenderer::BufferBinding> buffers;
+            std::vector<VulkanMeshRenderer::ImageBinding> images;
+            std::vector<VulkanMeshMaterialSnapshot::SceneImageBinding> sceneImages;
+            std::vector<uint32_t> sceneSlots;
+            for(const auto& binding:resource.Bindings) {
+                if(IsSceneImage(binding.Name)) {sceneImages.push_back({binding.Name,binding.Layout});continue;}
+                if(binding.Layout.Type==VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER) {
+                    if(binding.Name=="TransformBuffer" || binding.Name=="SceneFrameBuffer" || binding.Name=="ForwardLightBuffer" || binding.Name=="ShadowBuffer") {sceneSlots.push_back(binding.Layout.Slot);continue;}
+                    std::vector<uint8_t> bytes;
+                    if(binding.Name=="SceneMaterialFlagsBuffer") {
+                        const float values[]{(flags&1)?1.0f:0.0f,(flags&2)?1.0f:0.0f,0,0};
+                        const auto* data=reinterpret_cast<const uint8_t*>(values);bytes.assign(data,data+sizeof(values));
+                    } else {
+                        bytes=cachedProperties?cachedProperties->Constant(binding.Layout.Slot):BuildUniform(material,binding,world);
+                        if(captureProperties) propertyCopies.Constants.push_back({binding.Layout.Slot,bytes});
+                    }
+                    buffers.push_back({binding.Layout.Slot,{},std::make_shared<const std::vector<uint8_t>>(std::move(bytes))});
+                } else {
+                    images.push_back({binding.Layout.Slot,ResolveSnapshotImage(material,binding,cachedProperties),binding.Layout.ViewType});
+                    if(captureProperties && binding.Layout.Type!=VK_DESCRIPTOR_TYPE_SAMPLER) propertyCopies.Textures.push_back({binding.Layout.Slot,ResolveMaterialTexture(material,binding.Name)});
+                }
+            }
+            // Material-only keys never include a camera, world matrix, light, or borrowed shadow handle.
+            auto snapshot=std::make_shared<VulkanMeshMaterialSnapshot>(resource.Pipeline,resource.BatchPipelineKey,supported,std::move(buffers),std::vector<VulkanMeshRenderer::BufferBinding>{},std::move(images),Batcher!=nullptr,true,true);
+            snapshot->SceneImages=std::move(sceneImages);snapshot->SceneUniformSlots=std::move(sceneSlots);
+            if(captureProperties) {
+                if(inherited) PublishRootMaterialProperties(material,*inheritedCache,std::move(propertyCopies));
+                else PublishRootMaterialProperties(material,found->second,propertyIdentity,std::move(propertyCopies));
+            }
+            preparedCache.Publish(snapshot,Batcher!=nullptr);
+            preparedCache.RecordMaterialDependencies(resourceRevision,flags);
+            VulkanFrameTraceScope refresh("Material.SceneRefresh");refresh.AddCounters(1,snapshot->GetPayloadBytes());
+            return snapshot;
+        }
         if(prepared && preparedCache.MatchesDependencies(worldKey,cameraGeneration,resourceRevision,flags)) {
             VulkanFrameTraceScope DependencyHitTrace("Material.PreparedDependencyHit");DependencyHitTrace.AddItems(1);
             return prepared;
@@ -130,6 +173,16 @@ std::shared_ptr<const VulkanMeshMaterialSnapshot> VulkanRenderManager3D::BuildMa
 
 void VulkanRenderManager3D::PublishCameraPreparation() {
     CameraPreparation.Publish(VulkanCameraPreparationKey::Create(CurrentViewProjection,CurrentCameraPosition,CurrentForwardLights,CurrentShadows,CurrentShadowAtlas,CurrentPointShadows,NeutralPointShadow));
+    // Publish records only after shadow caster passes have finished; no queued caster sees the color ABI.
+    ScenePassTransforms.clear();
+    SceneLights=std::make_shared<const std::vector<uint8_t>>(CurrentForwardLights);
+    SceneShadows=std::make_shared<const std::vector<uint8_t>>(CurrentShadows);
+    const float position[]{CurrentCameraPosition.X.ToSingle(),CurrentCameraPosition.Y.ToSingle(),CurrentCameraPosition.Z.ToSingle(),0};
+    const auto* bytes=reinterpret_cast<const uint8_t*>(position);
+    SceneFrame=std::make_shared<const std::vector<uint8_t>>(bytes,bytes+sizeof(position));
+    SceneAtlasImage=MeshRenderer.GetShadowDescriptor(CurrentShadowAtlas);
+    ScenePointSampler=MeshRenderer.GetShadowDescriptor(NeutralPointShadow);
+    for(size_t index=0;index<4;++index) ScenePointImages[index]=MeshRenderer.GetShadowDescriptor(CurrentPointShadows[index]);
 }
 
 VkDescriptorImageInfo VulkanRenderManager3D::ResolveSnapshotImage(::ShaderRuntimeMaterial* material,const VulkanMaterialResource::Binding& binding,const VulkanRootMaterialCache::Payload* properties) {

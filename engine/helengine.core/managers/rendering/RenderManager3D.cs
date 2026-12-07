@@ -8,6 +8,10 @@ namespace helengine {
         /// </summary>
         public const double SquarePixelAspect = 1d;
 
+        /// <summary>Releases retained color resources before a camera leaves the object manager.
+        /// Backends without retained layers keep the direct rendering path and need no cleanup.</summary>
+        public virtual void ReleaseCameraColorCache(ICamera camera) { }
+
         /// <summary>
         /// Stores each registered host window's client size independently of the primary window.
         /// </summary>

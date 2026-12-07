@@ -77,6 +77,8 @@ namespace helengine {
 
         /// <summary>Owns the portable user-file facade while borrowing its host backend.</summary>
         [NativeOwnedMember] UserFileService UserFilesValue;
+        /// <summary>Owns the asynchronous profiling lease and actual native capture acknowledgement.</summary>
+        [NativeOwnedMember] RuntimeProfilingSession ProfilingSessionValue;
         /// <summary>Owns the optional transactional document service while borrowing its host backend.</summary>
         [NativeOwnedMember] UserFileWriteService UserFileWritesValue;
         /// <summary>Owns optional painting service registration while the host retains factory and device resources.</summary>
@@ -147,6 +149,9 @@ namespace helengine {
         /// <summary>Gets read-only asynchronous user document access; unsupported hosts explicitly report unavailable.</summary>
         [NativeBorrowedReturn]
         public UserFileService UserFiles => UserFilesValue;
+        /// <summary>Gets the generic host profiling session; recording requires both a live heartbeat and native collector acknowledgement.</summary>
+        [NativeBorrowedReturn]
+        public RuntimeProfilingSession ProfilingSession => ProfilingSessionValue;
         /// <summary>Gets optional transactional user document writing; unsupported hosts explicitly report unavailable.</summary>
         [NativeBorrowedReturn]
         public UserFileWriteService UserFileWrites => UserFileWritesValue;
@@ -445,6 +450,7 @@ namespace helengine {
         /// Gets an immutable snapshot of the core-owned profiler counters for the current host frame.
         /// </summary>
 #if !HELENGINE_CODEGEN_FEATURE_DISABLED_RUNTIME_PROFILER
+        [NativeOwnedReturn]
         public RuntimeProfilerMetricsSnapshot RuntimeProfilerMetrics => RuntimeProfilerMetricsValue.GetSnapshot();
 #endif
 
@@ -660,8 +666,10 @@ namespace helengine {
             options.Normalize();
             InitializationOptions = options;
             PerformanceOverlay = options.PerformanceOverlay;
+            NativeOwnership.DisposeAndRelease(ref ProfilingSessionValue);
             NativeOwnership.Release(ref UserFilesValue);
             UserFilesValue = new UserFileService(options.UserFileBackend);
+            ProfilingSessionValue = new RuntimeProfilingSession(UserFilesValue);
             NativeOwnership.Release(ref UserFileWritesValue);
             UserFileWritesValue = new UserFileWriteService(options.UserFileWriteBackend);
             NativeOwnership.Release(ref PaintingValue);
@@ -971,6 +979,7 @@ namespace helengine {
                 RenderManager2D.Dispose();
             }
             NativeOwnership.DisposeAndRelease(ref PhysicsRuntimeRegistrationState);
+            NativeOwnership.DisposeAndRelease(ref ProfilingSessionValue);
             NativeOwnership.Release(ref UserFilesValue);
             NativeOwnership.Release(ref ImagesValue);
             NativeOwnership.Release(ref UserFileWritesValue);
@@ -1034,6 +1043,7 @@ namespace helengine {
         /// <param name="elapsedSeconds">Elapsed update time in seconds.</param>
         /// <param name="currentMeasuredUpdateSeconds">Current measured elapsed update time captured for this update.</param>
         void AdvanceUpdate(double elapsedSeconds, double currentMeasuredUpdateSeconds) {
+            if (ProfilingSessionValue != null) { ProfilingSessionValue.Advance(currentMeasuredUpdateSeconds); }
 #if !HELENGINE_CODEGEN_FEATURE_DISABLED_RUNTIME_PROFILER
             RuntimeProfilerMetricsValue.BeginFrame();
 #endif

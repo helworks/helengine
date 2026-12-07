@@ -24,6 +24,12 @@ namespace helengine {
         /// </summary>
         public Core OwnerCore { get; internal set; }
 
+        /// <summary>Notifies retained UI that a mutable texture has received ordered GPU writes.
+        /// Backends call after successful submission, never while merely reading a texture or composing an internal cache.</summary>
+        public void NotifyTextureContentChanged() {
+            if (OwnerCore != null) { OwnerCore.ObjectManager.InvalidateRender2D(ushort.MaxValue); }
+        }
+
         /// <summary>
         /// Gets the renderer-owned opaque white one-pixel texture.
         /// </summary>
@@ -223,6 +229,7 @@ namespace helengine {
             }
 
             UpdateTextureRegionCore(texture, x, y, width, height, rgba8, sourceRowPitch);
+            NotifyTextureContentChanged();
         }
 
         /// <summary>

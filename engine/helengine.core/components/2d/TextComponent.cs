@@ -9,7 +9,12 @@ namespace helengine {
         /// <summary>Stores the opt-in system raster clipping policy; bitmap fonts and unclipped authored defaults remain unchanged.</summary>
         bool ClipSystemTextToSizeValue;
         /// <summary>Runtime-only local raster-window origin used by scrolling controls; complete shaping and caret coordinates remain unchanged.</summary>
-        internal float2 SystemTextRasterOrigin { get; set; }
+        internal float2 SystemTextRasterOrigin {
+            get { return SystemTextRasterOriginValue; }
+            set { if (SystemTextRasterOriginValue.X == value.X && SystemTextRasterOriginValue.Y == value.Y) { return; } SystemTextRasterOriginValue = value; MarkTextRenderStateDirty(); }
+        }
+        /// <summary>Stores SystemTextRasterOrigin for equality-based render invalidation.</summary>
+        float2 SystemTextRasterOriginValue;
         /// <summary>Gets or sets whether system raster pixels are restricted to the local Size box while complete shaping and caret metrics remain available.</summary>
         [ScenePersistenceAppend(2)]
         public bool ClipSystemTextToSize {
@@ -21,7 +26,12 @@ namespace helengine {
             }
         }
         /// <summary>Lets existing controls center current shaped line metrics on every draw, including system text-size changes.</summary>
-        internal bool CenterSystemTextVertically { get; set; }
+        internal bool CenterSystemTextVertically {
+            get { return CenterSystemTextVerticallyValue; }
+            set { if (CenterSystemTextVerticallyValue == value) { return; } CenterSystemTextVerticallyValue = value; MarkTextRenderStateDirty(); }
+        }
+        /// <summary>Stores CenterSystemTextVertically for equality-based render invalidation.</summary>
+        bool CenterSystemTextVerticallyValue;
         /// <summary>Gets or sets optional platform typography through the existing text renderer and viewport layout.</summary>
         [ScenePersistenceIgnore]
         [NativeBorrowedReturn]
@@ -169,7 +179,12 @@ namespace helengine {
         /// Gets or sets an optional pre-rendered texture backing this text.
         /// </summary>
         [ScenePersistenceIgnore]
-        public RuntimeTexture Texture { get; set; }
+        public RuntimeTexture Texture {
+            get { return TextureValue; }
+            set { if (ReferenceEquals(TextureValue, value)) { return; } TextureValue = value; MarkTextRenderStateDirty(); }
+        }
+        /// <summary>Stores Texture for equality-based render invalidation.</summary>
+        RuntimeTexture TextureValue;
 
         /// <summary>
         /// Gets or sets the rotation applied during rendering.
@@ -428,7 +443,12 @@ namespace helengine {
         /// <summary>
         /// Gets or sets a value indicating whether scene packaging should bake this authored text into a sprite-backed runtime component.
         /// </summary>
-        public bool ConvertTextToSprite { get; set; }
+        public bool ConvertTextToSprite {
+            get { return ConvertTextToSpriteValue; }
+            set { if (ConvertTextToSpriteValue == value) { return; } ConvertTextToSpriteValue = value; MarkTextRenderStateDirty(); }
+        }
+        /// <summary>Stores ConvertTextToSprite for equality-based render invalidation.</summary>
+        bool ConvertTextToSpriteValue;
 
         /// <summary>
         /// Gets or sets a value indicating whether mouse and keyboard selection is enabled for this text component.
@@ -634,6 +654,7 @@ namespace helengine {
         /// Advances the render-state version so platform backends can skip re-submitting unchanged text data.
         /// </summary>
         void MarkTextRenderStateDirty() {
+            InvalidateVisual2D();
             if (TextRenderStateVersionValue == int.MaxValue) {
                 TextRenderStateVersionValue = 1;
                 return;

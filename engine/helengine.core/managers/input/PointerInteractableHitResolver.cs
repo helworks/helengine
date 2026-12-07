@@ -53,14 +53,15 @@ namespace helengine {
                 }
 
                 ResolvePointerInInteractableSpace(interactable, camera, pointerX, pointerY, out int localPointerX, out int localPointerY);
-                if (!IsInsideActiveClipRegions(interactable, localPointerX, localPointerY)) {
-                    continue;
-                }
-
                 float3 position = interactable.Parent.Position;
                 float4 rect = interactable is ScrollComponent scroll
                     ? scroll.GetClipRect() : new float4(position.X, position.Y, interactable.Size.X, interactable.Size.Y);
                 if (!rect.Contains(localPointerX, localPointerY)) {
+                    continue;
+                }
+
+                // Precise ancestor regions may traverse artwork geometry; query them only for a control under the pointer.
+                if (!IsInsideActiveClipRegions(interactable, localPointerX, localPointerY)) {
                     continue;
                 }
 

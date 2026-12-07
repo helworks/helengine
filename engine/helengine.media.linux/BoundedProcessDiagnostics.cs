@@ -9,9 +9,11 @@ sealed class BoundedProcessDiagnostics {
     /// <summary>Serializes reads of the bounded diagnostic suffix.</summary>
     readonly object Gate=new();
     /// <summary>Consumes all child output so diagnostics cannot block an encoder.</summary>
-    public async Task DrainAsync(StreamReader reader) {
+    public Task DrainAsync(StreamReader reader)=>DrainAsync(reader,CancellationToken.None);
+    /// <summary>Allows decoder-owned drains to stop independently when inherited pipes outlive the direct child.</summary>
+    public async Task DrainAsync(StreamReader reader,CancellationToken token) {
         char[] buffer=new char[1024];int count;
-        while((count=await reader.ReadAsync(buffer))>0) {
+        while((count=await reader.ReadAsync(buffer.AsMemory(),token))>0) {
             lock(Gate) {Text.Append(buffer,0,count);if(Text.Length>Capacity) {Text.Remove(0,Text.Length-Capacity);}}
         }
     }

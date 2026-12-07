@@ -23,9 +23,12 @@ namespace helengine.core.tests.scene.runtime {
             StayedSuppressed = StayedSuppressed && !entity.IsHierarchyEnabled;
             if (RemoveDuringInitialization) { entity.RemoveComponent(this); }
         }
+        /// <summary>Exercises hierarchy replacement performed by runtime UI readiness callbacks.</summary>
+        public Action<Entity> OnPrepared { get; set; }
         /// <summary>Records resolved layout and optionally fails before publication.</summary>
         public override void ScenePrepared(Entity entity) {
             PreparedCount++;
+            OnPrepared?.Invoke(entity);
             StayedSuppressed = StayedSuppressed && !entity.IsHierarchyEnabled;
             for (int index = 0; index < entity.Components.Count; index++) {
                 if (entity.Components[index] is TextComponent text) {

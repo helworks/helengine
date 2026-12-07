@@ -86,6 +86,7 @@ namespace helengine {
             }
             set {
                 ThrowIfDisposed();
+                if (PositionValue == value) { return; }
                 PositionValue = value;
                 InvalidateWorldTransformCache();
             }
@@ -101,6 +102,7 @@ namespace helengine {
             }
             set {
                 ThrowIfDisposed();
+                if (PositionValue == value) { return; }
                 PositionValue = value;
                 InvalidateWorldTransformCache();
             }
@@ -117,6 +119,7 @@ namespace helengine {
             }
             set {
                 ThrowIfDisposed();
+                if (ScaleValue == value) { return; }
                 ScaleValue = value;
                 InvalidateWorldTransformCache();
             }
@@ -132,6 +135,7 @@ namespace helengine {
             }
             set {
                 ThrowIfDisposed();
+                if (ScaleValue == value) { return; }
                 ScaleValue = value;
                 InvalidateWorldTransformCache();
             }
@@ -148,6 +152,7 @@ namespace helengine {
             }
             set {
                 ThrowIfDisposed();
+                if (OrientationValue.X == value.X && OrientationValue.Y == value.Y && OrientationValue.Z == value.Z && OrientationValue.W == value.W) { return; }
                 OrientationValue = value;
                 InvalidateWorldTransformCache();
             }
@@ -163,6 +168,7 @@ namespace helengine {
             }
             set {
                 ThrowIfDisposed();
+                if (OrientationValue.X == value.X && OrientationValue.Y == value.Y && OrientationValue.Z == value.Z && OrientationValue.W == value.W) { return; }
                 OrientationValue = value;
                 InvalidateWorldTransformCache();
             }
@@ -678,11 +684,21 @@ namespace helengine {
             WorldTransformCacheIsValid = true;
         }
 
-        /// <summary>
-        /// Marks this entity's decomposed and affine world caches stale and propagates the marking to every descendant.
-        /// Descending stops at nodes that are already stale because a stale node always implies a stale subtree.
-        /// </summary>
+        /// <summary>Collects visible descendant layers so retained UI tracks ancestor transforms even between cache reads.</summary>
+        ushort GetVisibleHierarchyLayers() {
+            if (!IsHierarchyEnabled) { return 0; }
+            ushort result = LayerMaskValue;
+            if (ChildrenValue != null) {
+                for (int i = 0; i < ChildrenValue.Count; i++) {
+                    result = (ushort)(result | ChildrenValue[i].GetVisibleHierarchyLayers());
+                }
+            }
+            return result;
+        }
+
+        /// <summary>Invalidates world matrices and the retained visual image after an actual transform mutation.</summary>
         void InvalidateWorldTransformCache() {
+            OwnerCore.ObjectManager.InvalidateRender2D(GetVisibleHierarchyLayers());
             if (!WorldTransformCacheIsValid && !WorldTransformMatrixCacheIsValid) {
                 return;
             }

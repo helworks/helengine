@@ -5,7 +5,7 @@ namespace helengine.media.linux.tests;
 /// <summary>Uses explicitly owned Linux helper children to prove deadline, backpressure and process reaping behavior.</summary>
 public sealed class FfmpegProcessLifecycleTests {
     /// <summary>Fixed Linux scratch directory; helper scripts and PID records are removed after every test.</summary>
-    const string Scratch="/tmp/helengine/linux/encoder-lifecycle";
+    static string Scratch=>Path.Combine(Environment.GetEnvironmentVariable("HELENGINE_TEST_SCRATCH_ROOT")??"/tmp/helengine/linux","encoder-lifecycle");
     /// <summary>Preflight cannot hang forever and reaps the owned child before deleting its partial.</summary>
     [LinuxFact] public async Task HungPreflightTimesOutAndReapsOwnedProcess() {
         string script=CreateScript("preflight","exec sleep 600\n");string target=Path.Combine(Scratch,"preflight.mp4");

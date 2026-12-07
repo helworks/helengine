@@ -7,6 +7,44 @@ namespace helengine.core.tests {
     /// deep hierarchies, later parent edits, and reparenting.
     /// </summary>
     public sealed class EntityWorldTransformCacheTests {
+
+        /// <summary>Repeated idle assignments preserve already-computed matrices throughout the child hierarchy.</summary>
+        [Theory]
+        [InlineData(0)]
+        [InlineData(1)]
+        [InlineData(2)]
+        [InlineData(3)]
+        [InlineData(4)]
+        [InlineData(5)]
+        public void Identical_transform_assignments_preserve_parent_and_child_caches(int property) {
+            Core core = CreateInitializedCore();
+            Entity root = CreateEntity(core, new float3(1, 2, 3), new float3(2, 3, 4), CreateRotation(float3.UnitY, .5f));
+            Entity child = CreateEntity(core, new float3(4, 5, 6), float3.One, float4.Identity);
+            root.AddChild(child);
+            _ = child.Position;
+            _ = child.WorldTransformMatrix;
+
+            switch (property) {
+                case 0: root.Position = root.LocalPosition; break;
+                case 1: root.LocalPosition = root.LocalPosition; break;
+                case 2: root.Scale = root.LocalScale; break;
+                case 3: root.LocalScale = root.LocalScale; break;
+                case 4: root.Orientation = root.LocalOrientation; break;
+                case 5: root.LocalOrientation = root.LocalOrientation; break;
+            }
+
+            AssertTransformCachesValid(root);
+            AssertTransformCachesValid(child);
+            AssertWorldTransformMatchesUncachedComposition(child);
+        }
+
+        /// <summary>Observes cache retention without introducing a production diagnostics API solely for this regression.</summary>
+        static void AssertTransformCachesValid(Entity entity) {
+            const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+            Assert.True((bool)typeof(Entity).GetField("WorldTransformCacheIsValid", flags).GetValue(entity));
+            Assert.True((bool)typeof(Entity).GetField("WorldTransformMatrixCacheIsValid", flags).GetValue(entity));
+        }
+
         [Fact]
         public void Deep_hierarchy_world_transforms_match_the_uncached_parent_chain_composition() {
             Core core = CreateInitializedCore();

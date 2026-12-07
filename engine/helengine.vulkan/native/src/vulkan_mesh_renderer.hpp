@@ -5,6 +5,7 @@
 #include <memory>
 #include <span>
 #include <vector>
+#include <stdexcept>
 
 namespace helengine::vulkan {
 /// <summary>Owns indexed Vulkan meshes and authored SPIR-V pipelines while borrowing the 2D owner's RGBA8 target for synchronous depth-tested rendering.</summary>
@@ -44,6 +45,14 @@ public:
         uint32_t Slot;
         /// <summary>Owns the fixed-layout GPU bytes without converting configurable math implicitly.</summary>
         std::vector<uint8_t> Bytes;
+        /// <summary>Retains a completed immutable scene record through queued GPU submission; owned legacy bytes remain supported.</summary>
+        std::shared_ptr<const std::vector<uint8_t>> SharedBytes=nullptr;
+        /// <summary>Returns the sole authoritative payload, rejecting ambiguous ownership instead of silently ignoring bytes.</summary>
+        std::span<const uint8_t> GetBytes() const {
+            if(SharedBytes && !Bytes.empty()) throw std::invalid_argument("Uniform binding cannot combine owned and shared bytes.");
+            return SharedBytes?std::span<const uint8_t>(*SharedBytes):std::span<const uint8_t>(Bytes);
+        }
+
     };
     /// <summary>Borrows an existing texture owner's descriptor until RenderFrame completes or DiscardFrame cancels the draw.</summary>
     struct ImageBinding {

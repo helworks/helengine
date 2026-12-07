@@ -7,6 +7,23 @@ namespace helengine.painting {
         int Cursor;
         /// <summary>First transition still allowed to be undone.</summary>
         int FirstUndo;
+        /// <summary>Owned immutable checkpoint of the removed irreversible prefix.</summary>
+        [NativeOwnedMember] PaintRasterBase Raster;
+        /// <summary>Number of leading records no longer reachable by undo.</summary>
+        public int IrreversibleCount{get{return FirstUndo;}}
+        /// <summary>Token guarding an asynchronous prefix replacement against stale results.</summary>
+        public long IrreversibleToken{get{return FirstUndo==0?0:Items[FirstUndo-1].Token;}}
+        /// <summary>Returns an owned immutable base lease, or null for legacy vector-only content.</summary>
+        [NativeOwnedReturn] public PaintRasterBase GetRaster(){return Raster==null?null:Raster.Retain();}
+        /// <summary>Installs a loaded base only before any records are appended.</summary>
+        public void SetRaster([NativeNoEscape] PaintRasterBase raster){CheckAlive();if(Items.Count!=0)throw new InvalidOperationException("Raster must precede strokes");PaintRasterBase next=raster==null?null:raster.Retain();NativeOwnership.DisposeAndRelease(ref Raster);Raster=next;}
+        /// <summary>Atomically replaces only an irreversible prefix, retaining surviving token identities and redo order.</summary>
+        public void CompactPrefix(int count,long token,[NativeNoEscape] PaintRasterBase raster){
+            CheckAlive();if(raster==null||count<1||count>FirstUndo||Items[count-1].Token!=token)throw new InvalidOperationException("Stale or reversible checkpoint prefix");
+            PaintRasterBase next=raster.Retain();
+            for(int i=0;i<count;i++){Items[0].Dispose();Items.RemoveAt(0);}Cursor-=count;FirstUndo-=count;
+            NativeOwnership.DisposeAndRelease(ref Raster);Raster=next;
+        }
         /// <summary>Maximum retained undo depth chosen by the consumer.</summary>
         readonly int Limit;
         /// <summary>Unique next token, never reused after a discarded branch.</summary>
@@ -96,7 +113,7 @@ namespace helengine.painting {
             if(Items!=null) {
                 for(int i=0;i<Items.Count;i++) Items[i].Dispose();
             }
-            NativeOwnership.Release(ref Items);
+            NativeOwnership.Release(ref Items);NativeOwnership.DisposeAndRelease(ref Raster);
         }
 
         /// <summary>Rejects operations before dereferencing a released native history.</summary>

@@ -310,6 +310,7 @@ namespace helengine {
                 throw new ArgumentOutOfRangeException(nameof(newSize), "Button size must be positive.");
             }
 
+            if (SizeValue.X == newSize.X && SizeValue.Y == newSize.Y) { return; }
             SizeValue = newSize;
             if (Corners != RoundedRectCorners.None) {
                 UpdateCornerRadius();

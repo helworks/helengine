@@ -46,7 +46,14 @@ std::vector<uint8_t> Render(VulkanMeshRenderer& mesh,VulkanRenderer2D& target,si
     auto transform=TransformBinding(matrix);
     const std::array<VulkanMeshRenderer::BufferBinding,1> bindings{transform};
     if(indirect)mesh.QueueIndirectPage(geometry,material,bindings,{},matrix);
-    else {mesh.QueueDraw(geometry,material,bindings,{},0,3);mesh.QueueDraw(geometry,material,bindings,{},secondFirst,3);}
+    else {
+        auto record=std::make_shared<const std::vector<uint8_t>>(transform.Bytes);
+        std::weak_ptr<const std::vector<uint8_t>> lifetime=record;
+        std::array<VulkanMeshRenderer::BufferBinding,1> shared{{{0,{},record}}};
+        mesh.QueueDraw(geometry,material,shared,{},0,3);mesh.QueueDraw(geometry,material,shared,{},secondFirst,3);
+        record.reset();shared[0].SharedBytes.reset();
+        if(lifetime.expired()) throw std::runtime_error("Queued shared uniforms must retain their immutable owner.");
+    }
     if(repeat){const auto other=Camera(-1.2f);std::memcpy(transform.Bytes.data()+MatrixOffset,other.data(),64);const std::array<VulkanMeshRenderer::BufferBinding,1> changed{transform};if(indirect)mesh.QueueIndirectPage(geometry,material,changed,{},other);else{mesh.QueueDraw(geometry,material,changed,{},0,3);mesh.QueueDraw(geometry,material,changed,{},secondFirst,3);}}
     mesh.RenderFrame(target.GetOutputImageView(),64,64,{0,0,0,1});target.BeginFrame({0,0,0,1},true);return target.EndFrameAndReadback();
 }

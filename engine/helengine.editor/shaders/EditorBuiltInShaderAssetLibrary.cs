@@ -270,6 +270,8 @@ namespace helengine.editor {
             List<ShaderProgramBinary> binaries = new List<ShaderProgramBinary>();
             ShaderProgramDefinition vertexProgram = null;
             ShaderProgramDefinition pixelProgram = null;
+            ShaderProgramDefinition sceneVertexProgram = null;
+            ShaderProgramDefinition scenePixelProgram = null;
             for (int variantIndex = 0; variantIndex < variantCount; variantIndex++) {
                 StandardShaderVariant standardShaderVariant = usesSharedStandardShaderVariants && variantIndex < standardShaderVariants.Count
                     ? standardShaderVariants[variantIndex]
@@ -312,12 +314,36 @@ namespace helengine.editor {
 
                 binaries.Add(new ShaderProgramBinary(vertexResult.ProgramDefinition.Name, ShaderStage.Vertex, targetName, variantName, vertexResult.Binary.Bytecode));
                 binaries.Add(new ShaderProgramBinary(pixelResult.ProgramDefinition.Name, ShaderStage.Pixel, targetName, variantName, pixelResult.Binary.Bytecode));
+
+                // Separate program identities preserve per-program binding metadata while authored
+                // material variants continue to select their original forward-lighting behavior.
+                if (target == ShaderCompileTarget.Vulkan && usesSharedStandardShaderVariants
+                    && (variantName == DefaultVariantName || variantName == "ForwardStandard" || variantName == "ForwardStandardShadowed")) {
+                    ShaderDefine[] sceneDefines = new ShaderDefine[defines.Length + 1];
+                    Array.Copy(defines, sceneDefines, defines.Length);
+                    sceneDefines[defines.Length] = new ShaderDefine("HELENGINE_VULKAN_SEPARATED_SCENE", "1");
+                    ShaderCompileResult sceneVertexResult = CompileStage(
+                        compileService, sourceInfo, target, ShaderStage.Vertex,
+                        BuildProgramName(shaderName + ".scene", ShaderStage.Vertex), vertexEntryPoint,
+                        variantName, compileOptions, sceneDefines);
+                    ShaderCompileResult scenePixelResult = CompileStage(
+                        compileService, sourceInfo, target, ShaderStage.Pixel,
+                        BuildProgramName(shaderName + ".scene", ShaderStage.Pixel), pixelEntryPoint,
+                        variantName, compileOptions, sceneDefines);
+                    ValidateCompileResult(sceneVertexResult, "scene vertex");
+                    ValidateCompileResult(scenePixelResult, "scene pixel");
+                    if (sceneVertexProgram == null) {
+                        sceneVertexProgram = sceneVertexResult.ProgramDefinition;
+                        scenePixelProgram = scenePixelResult.ProgramDefinition;
+                    }
+                    binaries.Add(new ShaderProgramBinary(sceneVertexResult.ProgramDefinition.Name, ShaderStage.Vertex, targetName, variantName, sceneVertexResult.Binary.Bytecode));
+                    binaries.Add(new ShaderProgramBinary(scenePixelResult.ProgramDefinition.Name, ShaderStage.Pixel, targetName, variantName, scenePixelResult.Binary.Bytecode));
+                }
             }
 
-            ShaderProgramDefinition[] programs = new[] {
-                vertexProgram,
-                pixelProgram
-            };
+            ShaderProgramDefinition[] programs = sceneVertexProgram == null
+                ? new[] { vertexProgram, pixelProgram }
+                : new[] { vertexProgram, pixelProgram, sceneVertexProgram, scenePixelProgram };
             var moduleDefinition = new ShaderModuleDefinition(shaderName, programs, binaries.ToArray());
             return ShaderAsset.FromDefinition(moduleDefinition, target);
         }

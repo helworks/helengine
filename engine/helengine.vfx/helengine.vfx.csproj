@@ -5,9 +5,13 @@
     <Nullable>disable</Nullable>
   </PropertyGroup>
 
-  <!-- Effects are EffectAsset definitions (helengine.core) stored as .heffect files (helengine.files). -->
+  <!-- Managed authoring retains the file/catalog APIs; native conversion uses the same project's core and shader runtime surface. -->
   <ItemGroup>
     <ProjectReference Include="..\helengine.core\helengine.core.csproj" />
-    <ProjectReference Include="..\helengine.files\helengine.files.csproj" />
+    <ProjectReference Include="..\helengine.shader\helengine.shader.csproj" />
+    <ProjectReference Include="..\helengine.files\helengine.files.csproj" Condition="'$(HelEngineNativeRuntime)' != 'true'" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(HelEngineNativeRuntime)' == 'true'">
+    <Compile Remove="VfxEffectFile.cs;VfxEffectCatalog.cs;VfxEffectCatalogEntry.cs;VfxClip.cs;ImageSequence.cs;BuiltInVfxEffects.cs;BuiltInVfxTransitions.cs" />
   </ItemGroup>
 </Project>

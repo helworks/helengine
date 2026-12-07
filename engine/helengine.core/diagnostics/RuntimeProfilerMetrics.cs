@@ -106,6 +106,7 @@ namespace helengine {
         /// Creates an immutable snapshot of the metrics accumulated for the current host frame.
         /// </summary>
         /// <returns>Current core-owned profiler metrics.</returns>
+        [NativeOwnedReturn]
         public RuntimeProfilerMetricsSnapshot GetSnapshot() {
             bool hasPhysicsMetrics = PhysicsMetricsValue != null;
             return new RuntimeProfilerMetricsSnapshot(

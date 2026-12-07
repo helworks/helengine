@@ -366,16 +366,33 @@ namespace helengine {
             RemoveUpdateableFromList(entity);
         }
 
-        /// <summary>
-        /// Registers a 2D drawable with all matching cameras.
-        /// </summary>
-        /// <param name="drawable">Drawable to register.</param>
+        /// <summary>Marks automatically retained UI cameras stale after a visual mutation on matching layers.
+        /// Custom drawables and GPU writers must call this after changing visible data; manual camera revisions are untouched.</summary>
+        public void InvalidateRender2D(ushort layerMask) {
+            if (layerMask == 0) { return; }
+            for (int i = 0; i < Cameras.Count; i++) {
+                ICamera camera = Cameras[i];
+                CameraRenderSettings settings = camera.RenderSettings;
+                if ((camera.LayerMask & layerMask) != 0 && settings.AutomaticUiInvalidation) {
+
+                    if (settings.ColorLayerRevision == long.MaxValue) {
+                        OwnerCore.RenderManager3D.ReleaseCameraColorCache(camera);
+                        settings.ColorLayerRevision = 0;
+                    } else {
+                        settings.ColorLayerRevision++;
+                    }
+                }
+            }
+        }
+
+        /// <summary>Registers one visible drawable and invalidates the receiving retained UI passes.</summary>
         public void RegisterForRender2D(IDrawable2D drawable) {
             if (ContainsReference(Drawables2D, drawable)) {
                 return;
             }
 
             Drawables2D.Add(drawable);
+            InvalidateRender2D(drawable.Parent.LayerMask);
 
             for (int i = 0; i < Cameras.Count; i++) {
                 ICamera camera = Cameras[i];
@@ -394,6 +411,7 @@ namespace helengine {
         /// <param name="drawable">Drawable to remove.</param>
         public void RemoveFromRender2D(IDrawable2D drawable) {
             RemoveByReference(Drawables2D, drawable);
+            InvalidateRender2D(ushort.MaxValue);
 
             for (int i = 0; i < Cameras.Count; i++) {
                 ICamera camera = Cameras[i];
@@ -535,6 +553,9 @@ namespace helengine {
                 return;
             }
 
+            if (OwnerCore != null && OwnerCore.RenderManager3D != null) {
+                OwnerCore.RenderManager3D.ReleaseCameraColorCache(camera);
+            }
             RemoveByReference(Cameras, camera);
             if (OwnerCore != null && OwnerCore.PointerInteractionSystem != null) {
                 OwnerCore.PointerInteractionSystem.ClearInteractionsForCamera(camera);

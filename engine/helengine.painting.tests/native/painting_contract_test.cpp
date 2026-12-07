@@ -29,6 +29,8 @@ public:
     void Reconfigure(PaintCanvasDescriptor*) override { Marks=0; }
     void Suspend() override { Marks=0; }
     void Reset(int64_t) override { Marks=0; }
+    /** Raster restoration is deliberately unsupported by this mark-only fixture; GPU pixel coverage lives in native backend tests. */
+    void RestoreRaster(Array<uint8_t>*,int32_t,int32_t,int64_t) override { throw new InvalidOperationException(HeCppString("Mark-only fixture cannot restore raster pixels")); }
     void Append(Array<PaintStamp>* values,int32_t count,PaintBlendMode,int64_t) override {
         if(Fail) throw new InvalidOperationException(HeCppString("Injected surface failure"));
         Marks+=count;

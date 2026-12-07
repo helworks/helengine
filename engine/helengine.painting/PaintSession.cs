@@ -73,6 +73,7 @@ namespace helengine.painting {
             if(snapshot==null || snapshot.StrokeCount>Canvas.MaxStrokes) throw new ArgumentException("Invalid snapshot");
             PaintHistory candidate=new PaintHistory(HistoryLimit);
             try {
+                PaintRasterBase raster=snapshot.GetRaster();try{if(raster!=null&&(raster.Width!=Canvas.PixelWidth||raster.Height!=Canvas.PixelHeight))throw new ArgumentException("Raster dimensions mismatch");candidate.SetRaster(raster);}finally{NativeOwnership.DisposeAndRelease(ref raster);}
                 int samples=0; double cost=0;
                 for(int i=0;i<snapshot.StrokeCount;i++) {
                     PaintStrokeRecord stroke=snapshot.GetStroke(i);
@@ -191,6 +192,18 @@ namespace helengine.painting {
         /// <summary>Copies committed portable data, excluding the active gesture.</summary>
         [NativeOwnedReturn]
         public PaintSnapshot CaptureSnapshot() { CheckAlive(); return new PaintSnapshot(History); }
+        /// <summary>Irreversible prefix length available for background compaction.</summary>
+        public int CheckpointPrefixCount{get{return History.IrreversibleCount;}}
+        /// <summary>Identity of the last captured irreversible transition.</summary>
+        public long CheckpointPrefixToken{get{return History.IrreversibleToken;}}
+        /// <summary>Copies only the immutable prefix for an independent scratch replay.</summary>
+        [NativeOwnedReturn] public PaintSnapshot CaptureCheckpointPrefix(){
+            CheckIdle();PaintHistory prefix=new PaintHistory(1);PaintRasterBase raster=History.GetRaster();
+            try{prefix.SetRaster(raster);for(int i=0;i<History.IrreversibleCount;i++){PaintStrokeRecord stroke=History.GetStroke(i);try{prefix.Append(stroke);}finally{NativeOwnership.DisposeAndRelease(ref stroke);}}return new PaintSnapshot(prefix);}
+            finally{NativeOwnership.DisposeAndRelease(ref raster);NativeOwnership.DisposeAndRelease(ref prefix);}
+        }
+        /// <summary>Installs a verified prefix without repainting the live target or changing any undo token.</summary>
+        public void AcceptCheckpoint(int count,long token,[NativeNoEscape] PaintRasterBase raster){CheckIdle();if(raster==null||raster.Width!=Canvas.PixelWidth||raster.Height!=Canvas.PixelHeight)throw new ArgumentException("Checkpoint dimensions mismatch");History.CompactPrefix(count,token,raster);Recount();}
         /// <summary>Releases CPU ownership without disposing the borrowed provider.</summary>
         public void Dispose() { ClearActive(); NativeOwnership.DisposeAndRelease(ref History); NativeOwnership.Release(ref Canvas); Backend=null; }
 
@@ -198,7 +211,7 @@ namespace helengine.painting {
         void Replay() {
             if(Suspended) return;
             try {
-                Backend.Reset(Revision);
+                PaintRasterBase raster=History.GetRaster();try{if(raster==null)Backend.Reset(Revision);else raster.Restore(Backend,Revision);}finally{NativeOwnership.DisposeAndRelease(ref raster);}
                 for(int i=0;i<History.StrokeCount;i++) {
                     PaintStrokeRecord stroke=History.GetStroke(i);
                     PaintBrushDefinition brush=null; PaintStrokeSampler sampler=null;

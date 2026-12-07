@@ -129,6 +129,7 @@ namespace helengine {
             set {
                 if (ViewportValue.X != value.X || ViewportValue.Y != value.Y || ViewportValue.Z != value.Z || ViewportValue.W != value.W) {
                     ViewportValue = value;
+                    if (OwnerCore != null) { OwnerCore.ObjectManager.InvalidateRender2D(LayerMask); }
                     RaiseViewportChanged();
                 }
             }

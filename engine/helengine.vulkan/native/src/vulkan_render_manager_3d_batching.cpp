@@ -11,6 +11,50 @@
 #include <cstring>
 
 namespace helengine::vulkan {
+bool VulkanRenderManager3D::IsSceneImage(const std::string& name) {
+    return name=="shadowAtlasTexture" || name=="shadowAtlasSampler" || name=="pointShadowSampler" || name=="pointShadowTexture0" || name=="pointShadowTexture1" || name=="pointShadowTexture2" || name=="pointShadowTexture3";
+}
+
+void VulkanRenderManager3D::PrepareSceneObject(const void* drawable,uint32_t entityRuntimeId,::float4x4 world,const std::string& key) {
+    auto& object=SceneObjects[drawable];
+    if(!object || !object->MatchesOwner(key,entityRuntimeId)) {
+        NextSceneObjectGeneration=VulkanPreparationGeneration::Next(NextSceneObjectGeneration);
+        object=std::make_shared<const VulkanSceneObject>(world,key,entityRuntimeId,NextSceneObjectGeneration);
+        VulkanFrameTraceScope refresh("Scene.ObjectRefresh");refresh.AddItems(1);
+    }
+    SceneObjectEpochs[drawable]=SubmissionEpoch;ActiveSceneObject=object;
+}
+
+void VulkanRenderManager3D::ComposeSceneBindings(const VulkanMeshMaterialSnapshot& material,const std::shared_ptr<const VulkanSceneObject>& object,bool baked,std::vector<VulkanMeshRenderer::BufferBinding>& buffers,std::vector<VulkanMeshRenderer::ImageBinding>& images) {
+    if(!material.SeparatedScene || !object || !SceneFrame || !SceneLights || !SceneShadows) throw std::logic_error("Scene composition requires a complete material, object and published color pass.");
+    if(!IdentitySceneObject) {
+        NextSceneObjectGeneration=VulkanPreparationGeneration::Next(NextSceneObjectGeneration);
+        IdentitySceneObject=std::make_shared<const VulkanSceneObject>(::float4x4::get_Identity(),"identity",0,NextSceneObjectGeneration);
+    }
+    const auto& selected=VulkanSceneObject::SelectForDraw(object,IdentitySceneObject,baked);
+    auto& transform=ScenePassTransforms[selected];
+    if(!transform) {
+        auto world=selected->World;::float4x4 wvp;::float4x4::Multiply__ref0_ref1_out2(world,CurrentViewProjection,wvp);
+        std::vector<uint8_t> bytes;bytes.reserve(192);
+        AppendShaderMatrix(bytes,selected->World);AppendShaderMatrix(bytes,wvp);AppendShaderMatrix(bytes,selected->Normal);
+        transform=std::make_shared<const std::vector<uint8_t>>(std::move(bytes));
+        VulkanFrameTraceScope refresh("Scene.PassObjectRefresh");refresh.AddCounters(1,192);
+    }
+    buffers=material.Buffers;images=material.Images;
+    for(const auto slot:material.SceneUniformSlots) {
+        if(slot==0) buffers.push_back({slot,{},transform});
+        else if(slot==1) buffers.push_back({slot,{},SceneLights});
+        else if(slot==2) buffers.push_back({slot,{},SceneShadows});
+        else if(slot==8) buffers.push_back({slot,{},SceneFrame});
+        else throw std::logic_error("Scene uniform reflection contains an unknown scene slot.");
+    }
+    for(const auto& binding:material.SceneImages) {
+        const auto& name=binding.Name;
+        const auto descriptor=name=="shadowAtlasTexture" || name=="shadowAtlasSampler"?SceneAtlasImage:name=="pointShadowSampler"?ScenePointSampler:ScenePointImages.at(static_cast<size_t>(name.back()-'0'));
+        images.push_back({binding.Layout.Slot,descriptor,binding.Layout.ViewType});
+    }
+}
+
 void VulkanRenderManager3D::ConfigureMeshBatching(const VulkanMeshBatchingSettings& settings) {
     settings.Validate();
     const char* gpuPages=std::getenv("HELENGINE_VULKAN_GPU_STATIC_PAGES");
@@ -55,7 +99,9 @@ void VulkanRenderManager3D::QueueMeshSubmission(VulkanRuntimeModel* model,bool i
     if(!Batcher || !material) throw std::logic_error("Shared mesh submission requires an active batcher and completed material snapshot.");
     auto input=CreateMeshInput(model,isStatic,geometry,material->Supported,first,count);
     input.SharedState={material,&material->State};input.SharedCacheState={material,&material->CacheState};
-    MeshSubmissions.push_back(std::make_shared<MeshSubmission>(std::move(input),material));
+    auto submission=std::make_shared<MeshSubmission>(std::move(input),material);
+    if(material->SeparatedScene) submission->Object=ActiveSceneObject;
+    MeshSubmissions.push_back(std::move(submission));
     MeshSubjects.push_back(VulkanFrameTrace::CurrentSubject());MeshTokens.push_back(0);
 }
 
@@ -79,13 +125,14 @@ void VulkanRenderManager3D::ClearMeshSubmissions() {
 
 void VulkanRenderManager3D::QueueRetainedMeshSubmission(RetainedRun& run,size_t index,VulkanRuntimeModel* model,::ShaderRuntimeMaterial* material,const std::shared_ptr<const VulkanMeshMaterialSnapshot>& snapshot,const std::shared_ptr<const VulkanMeshBatchGeometry>& geometry,uint32_t first,uint32_t count) {
     auto& previous=run.Submissions.at(index);
-    if(previous && previous->SharedMaterial==snapshot && previous->MaterialIdentity==material && previous->Input.Mesh==model->Mesh && previous->Input.Source==model->BatchSource && previous->Input.First==first && previous->Input.Count==count) {
+    if(previous && (!snapshot->SeparatedScene || previous->Object==ActiveSceneObject) && previous->SharedMaterial==snapshot && previous->MaterialIdentity==material && previous->Input.Mesh==model->Mesh && previous->Input.Source==model->BatchSource && previous->Input.First==first && previous->Input.Count==count) {
         VulkanFrameTraceScope hit("Batcher.RetainedSubmissionHit");hit.AddCounters(1);
     } else {
         if(NextSubmissionGeneration==UINT64_MAX) throw std::overflow_error("Retained submission identity exhausted.");
         auto input=CreateMeshInput(model,true,geometry,snapshot->Supported,first,count);
         input.SharedState={snapshot,&snapshot->State};input.SharedCacheState={snapshot,&snapshot->CacheState};
         auto replacement=std::make_shared<MeshSubmission>(std::move(input),snapshot);
+        if(snapshot->SeparatedScene) replacement->Object=ActiveSceneObject;
         replacement->Generation=++NextSubmissionGeneration;replacement->MaterialIdentity=material;
         previous=std::move(replacement);
     }
@@ -133,16 +180,21 @@ void VulkanRenderManager3D::FlushMeshSubmissions() {
             }
         }
         const auto& material=MeshSubmissions.at(draw.InputIndex)->GetMaterial();
-        if(MeshRenderer.IsIndirectPage(draw.Mesh)) {
+        std::vector<VulkanMeshRenderer::BufferBinding> sceneBuffers;
+        std::vector<VulkanMeshRenderer::ImageBinding> sceneImages;
+        if(material.SeparatedScene) ComposeSceneBindings(material,MeshSubmissions.at(draw.InputIndex)->Object,draw.Baked,sceneBuffers,sceneImages);
+        if(material.SeparatedScene && !MeshRenderer.IsIndirectPage(draw.Mesh)) {
+            MeshRenderer.QueueDraw(draw.Mesh,material.Pipeline,sceneBuffers,sceneImages,draw.First,draw.Count);
+        } else if(MeshRenderer.IsIndirectPage(draw.Mesh)) {
             VulkanFrameTraceScope indirectTrace("Batcher.QueueIndirectPage");indirectTrace.AddCounters(draw.InputCount);
             std::vector<VulkanMeshRenderer::BufferBinding> baked;
             if(draw.Baked) baked=material.CreateBakedBindings();
-            const auto& bindings=draw.Baked?baked:material.Buffers;
-            const auto transform=std::find_if(bindings.begin(),bindings.end(),[](const auto& binding) { return binding.Slot==0 && binding.Bytes.size()==224; });
+            const auto& bindings=material.SeparatedScene?sceneBuffers:draw.Baked?baked:material.Buffers;
+            const auto transform=std::find_if(bindings.begin(),bindings.end(),[](const auto& binding) { return binding.Slot==0 && (binding.GetBytes().size()==224 || binding.GetBytes().size()==192); });
             if(transform==bindings.end()) throw std::logic_error("Supported indirect page requires the baked standard TransformBuffer.");
-            std::array<float,16> worldViewProjection;std::memcpy(worldViewProjection.data(),transform->Bytes.data()+64,sizeof(worldViewProjection));
+            std::array<float,16> worldViewProjection;std::memcpy(worldViewProjection.data(),transform->GetBytes().data()+64,sizeof(worldViewProjection));
             const auto subjects=std::span<const int>(MeshSubjects).subspan(draw.InputIndex,draw.InputCount);
-            MeshRenderer.QueueIndirectPage(draw.Mesh,material.Pipeline,bindings,material.Images,worldViewProjection,subjects);
+            MeshRenderer.QueueIndirectPage(draw.Mesh,material.Pipeline,bindings,material.SeparatedScene?sceneImages:material.Images,worldViewProjection,subjects);
         } else if(draw.Baked && material.SparseBaked) {
             const auto baked=material.CreateBakedBindings();
             MeshRenderer.QueueDraw(draw.Mesh,material.Pipeline,baked,material.Images,draw.First,draw.Count);
