@@ -23,6 +23,11 @@ FaceVertex PaintFaceVertex(FaceInput input) {
     return result;
 }
 float4 PaintFaceFragment(FaceVertex input,bool front : SV_IsFrontFace) : SV_Target0 {
+    // Offscreen layers are premultiplied; the normal AlphaBlend pipeline expects straight output.
+    if(PrintedSide.w>0.5) {
+        float4 layer=Overlay.Sample(LinearClamp,input.UV);
+        return float4(layer.a>0 ? layer.rgb/layer.a : float3(0,0,0),layer.a);
+    }
     // Renderer explicitly uses counterclockwise front faces. PrintedSide converts the preserved source winding once.
     bool printed=PrintedSide.x==0 || (PrintedSide.x>0 ? front : !front);
     if(!printed) return float4(1,1,1,1);

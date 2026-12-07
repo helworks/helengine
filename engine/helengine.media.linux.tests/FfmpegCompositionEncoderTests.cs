@@ -8,7 +8,7 @@ public sealed class FfmpegCompositionEncoderTests {
     /// <summary>Host-provided trusted FFmpeg executable; never downloaded or installed by the suite.</summary>
     static string Executable=>Environment.GetEnvironmentVariable("HELENGINE_TEST_FFMPEG")??"ffmpeg";
     /// <summary>One fixed platform-specific scratch directory overwritten by this suite.</summary>
-    static string Scratch=>OperatingSystem.IsWindows()?@"C:\temp\helengine\linux\encoder-fixture":"/tmp/helengine/linux/encoder-fixture";
+    static string Scratch=>Environment.GetEnvironmentVariable("HELENGINE_TEST_SCRATCH_ROOT") is string root?Path.Combine(root,"encoder-fixture"):OperatingSystem.IsWindows()?@"C:\temp\helengine\linux\encoder-fixture":"/tmp/helengine/linux/encoder-fixture";
     /// <summary>Hardware claims remain false before successful preflight and after a failed explicit selection, with no software fallback.</summary>
     [Fact] public async Task FailedHardwarePreflightDoesNotClaimHardwareOrPublish() {
         string target=Target("unavailable-nvenc.mp4");

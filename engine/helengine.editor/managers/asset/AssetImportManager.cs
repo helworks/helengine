@@ -225,6 +225,11 @@ namespace helengine.editor {
         public AssetImporterRegistry ImporterRegistry => ImporterRegistryInstance;
 
         /// <summary>
+        /// Gets the lines describing source data the most recent scene-mode import did not consume; empty when everything was imported.
+        /// </summary>
+        public IReadOnlyList<string> LastSceneImportUnconsumed { get; private set; } = Array.Empty<string>();
+
+        /// <summary>
         /// Gets the typed import settings repository for this project.
         /// </summary>
         public AssetImportSettingsRepository SettingsRepository => SettingsRepositoryInstance;
@@ -253,6 +258,13 @@ namespace helengine.editor {
         /// Gets or sets the active nested environment whose processor settings should drive asset generation.
         /// </summary>
         public string CurrentEnvironmentId { get; set; }
+
+        /// <summary>
+        /// Gets or sets whether scene-mode imports must leave the authored <c>&lt;source&gt;.generated</c> folders untouched. Build
+        /// packagers set it: a build reads those folders as they are and fails, asking for a reimport in the editor, when one is missing
+        /// or stale. The editor leaves it false so imports regenerate the folders.
+        /// </summary>
+        public bool GeneratedSceneFoldersAreReadOnly { get; set; }
 
         /// <summary>
         /// Registers a texture importer and records its supported extensions.
@@ -741,13 +753,410 @@ namespace helengine.editor {
             ModelAssetProcessor.Apply(asset, processorSettings);
             asset.Id = settings.Importer.ProcessedAssetId;
             asset.RuntimeAssetId = RuntimeAssetIdGenerator.Generate(settings.Importer.ProcessedAssetId);
-            WriteGeneratedModelMaterials(sourcePath, importedModel.GeneratedMaterials);
+            if (settings.Mode == ModelImportMode.Scene) {
+                // The merged model stays the cache payload so the source keeps resolving to a model; the scene files replace the sibling materials.
+                // Known limit: the generated meshes are processed once, here, with the processor settings of the platform active in the
+                // editor (FlipWinding, tessellation), and every build target ships that processing. Builds never regenerate the authored
+                // folder, so per-target processing of generated meshes needs its own plan. GPU reduction is not affected: the packager
+                // applies it per target and reads its policy from this source's sidecar.
+                if (GeneratedSceneFoldersAreReadOnly) {
+                    EnsureGeneratedSceneCurrent(sourcePath, settings);
+                } else {
+                    ImportSceneOutputs(sourcePath, settings, processorSettings);
+                }
+            } else {
+                WriteGeneratedModelMaterials(sourcePath, importedModel.GeneratedMaterials);
+            }
 
             string outputPath = GetModelAssetPath(settings.Importer.ProcessedAssetId);
             WriteSerializedFile(outputPath, stream => AssetSerializer.Serialize(stream, asset));
 
             SaveModelImportSettings(sourcePath, settings);
             return asset;
+        }
+
+        /// <summary>
+        /// Imports a source file as a scene: reads the node tree, runs every scene contributor, writes the generated files and the
+        /// blueprint into the sibling <c>.generated</c> folder and deletes files of earlier imports that were not produced again.
+        /// </summary>
+        /// <param name="sourcePath">Absolute path to the model source file.</param>
+        /// <param name="settings">Resolved model import settings whose mode is <see cref="ModelImportMode.Scene"/>.</param>
+        /// <param name="processorSettings">Processor settings applied to every generated model.</param>
+        void ImportSceneOutputs(string sourcePath, ModelAssetImportSettings settings, ModelAssetProcessorSettings processorSettings) {
+            ISceneSourceImporter sceneImporter = ModelImportHandler.GetImporter(settings.Importer.ImporterId) as ISceneSourceImporter;
+            if (sceneImporter == null) {
+                throw new InvalidOperationException($"Model importer '{settings.Importer.ImporterId}' cannot import scenes.");
+            }
+
+            ImportedSceneData scene = LoadVerifiedSource(sourcePath, stream => sceneImporter.ImportScene(stream));
+            string sourceRelativePath = Path.GetRelativePath(assetsRootPath, sourcePath).Replace('\\', '/');
+            string folderRelativePath = sourceRelativePath + GeneratedSceneFolderPaths.FolderSuffix;
+            string folderPath = Path.GetFullPath(Path.Combine(assetsRootPath, folderRelativePath.Replace('/', Path.DirectorySeparatorChar)));
+            EnsurePathBeneathRoot(assetsRootPath, folderPath, "Generated scene folder");
+
+            using EditorProjectWriteLock projectWriteLock = EditorProjectWriteLock.Acquire(projectRootPath);
+            using EditorAssetReferenceResolver referenceResolver = new EditorAssetReferenceResolver(projectRootPath);
+            HashSet<string> producedPaths = new HashSet<string>(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+            // Generated ids derive from the source file's own authoring id, which is unique per file and survives renames, edits,
+            // processor settings and the active platform, so a regenerated folder gets the ids scenes already reference.
+            string sourceAssetId = new AssetIdentityMetadataService(projectRootPath).LoadOrCreate(sourcePath, string.Empty).AssetId;
+            string blueprintFileName = GeneratedSceneFolderPaths.GetBlueprintFileName(sourcePath);
+            ImportedSceneOutput output = new ImportedSceneOutput(
+                scene,
+                folderRelativePath,
+                sourceAssetId,
+                blueprintFileName,
+                (relativePath, materialName) => ReadSceneExternalFile(Path.GetDirectoryName(sourcePath), relativePath, materialName),
+                extension => IsTextureExtension(extension),
+                (file, kind) => PublishSceneGeneratedFile(referenceResolver, folderPath, Path.GetDirectoryName(sourcePath), sourceAssetId, processorSettings, file, kind, producedPaths));
+
+            IReadOnlyList<IImportedSceneContributor> contributors = ImporterRegistryInstance.GetSceneContributors();
+            for (int index = 0; index < contributors.Count; index++) {
+                contributors[index].Contribute(scene, output);
+            }
+
+            output.PublishRemainingFiles();
+            BlueprintAsset blueprint = new BlueprintAsset {
+                Id = folderRelativePath + "/" + blueprintFileName,
+                RootEntity = output.GetNodeEntity(string.Empty),
+                AssetReferences = output.GetReferences()
+            };
+            BlueprintValidationService.ValidateAsset(blueprint);
+            PublishSceneGeneratedFile(
+                referenceResolver,
+                folderPath,
+                Path.GetDirectoryName(sourcePath),
+                sourceAssetId,
+                processorSettings,
+                new ImportedSceneGeneratedFile(blueprintFileName, blueprint),
+                AssetEntryKind.Unknown,
+                producedPaths);
+
+            // The stamp lives in the source's sidecar data block, written by the settings save that ends ImportModel. A stamp file left
+            // in the folder by an older editor (scene-import.himport) is not produced any more, so the sweep below deletes it.
+            SidecarDataEntryRegistry.Shared.Write(
+                settings.Importer.SidecarData,
+                GeneratedSceneImportStamp.SidecarDataKey,
+                BuildExpectedSceneImportStamp(settings.Importer.ImporterId, settings.Importer.SourceChecksum));
+            DeleteStaleSceneFiles(folderPath, producedPaths);
+            IReadOnlyList<string> unconsumed = output.DescribeUnconsumed();
+            LastSceneImportUnconsumed = unconsumed;
+            for (int index = 0; index < unconsumed.Count; index++) {
+                Logger.WriteWarning($"Scene import of '{sourcePath}': {unconsumed[index]}");
+            }
+        }
+
+        /// <summary>
+        /// Builds the import stamp a scene import of a source would write now: the importer, the source checksum and the registered scene
+        /// contributors in execution order.
+        /// </summary>
+        /// <param name="importerId">Model importer id of the source.</param>
+        /// <param name="sourceChecksum">Checksum of the current source bytes.</param>
+        /// <returns>The expected stamp.</returns>
+        GeneratedSceneImportStamp BuildExpectedSceneImportStamp(string importerId, string sourceChecksum) {
+            IReadOnlyList<IImportedSceneContributor> contributors = ImporterRegistryInstance.GetSceneContributors();
+            string[] contributorIds = new string[contributors.Count];
+            int[] contributorVersions = new int[contributors.Count];
+            for (int index = 0; index < contributorIds.Length; index++) {
+                contributorIds[index] = contributors[index].ContributorId;
+                contributorVersions[index] = contributors[index].OutputVersion;
+            }
+
+            return new GeneratedSceneImportStamp {
+                ImporterId = importerId,
+                SourceChecksum = sourceChecksum,
+                ContributorIds = contributorIds,
+                ContributorVersions = contributorVersions
+            };
+        }
+
+        /// <summary>
+        /// Describes why the generated folder of a scene-mode source no longer matches the source: the folder or its blueprint is missing,
+        /// the source's sidecar has no readable import stamp entry, or the stamp records another source checksum, importer or contributor
+        /// set than the project has now. It only reads; a build calls it without writing anything.
+        /// </summary>
+        /// <param name="sourcePath">Absolute path of the scene-mode source.</param>
+        /// <param name="settings">Settings loaded from the source's sidecar, whose checksum reflects the current source bytes.</param>
+        /// <returns>A short reason when the folder is missing or stale; an empty string when it is current.</returns>
+        internal string DescribeGeneratedSceneStaleness(string sourcePath, ModelAssetImportSettings settings) {
+            if (string.IsNullOrWhiteSpace(sourcePath)) {
+                throw new ArgumentException("Source path must be provided.", nameof(sourcePath));
+            } else if (settings == null) {
+                throw new ArgumentNullException(nameof(settings));
+            }
+
+            string folderPath = GeneratedSceneFolderPaths.GetFolderPath(sourcePath);
+            if (!Directory.Exists(folderPath)) {
+                return "its generated folder is missing";
+            } else if (!File.Exists(GeneratedSceneFolderPaths.GetBlueprintPath(sourcePath))) {
+                return "the blueprint in its generated folder is missing";
+            }
+
+            GeneratedSceneImportStamp recorded;
+            try {
+                if (!SidecarDataEntryRegistry.Shared.TryRead(settings.Importer.SidecarData, GeneratedSceneImportStamp.SidecarDataKey, out recorded)) {
+                    return $"its import settings sidecar has no scene import stamp ('{GeneratedSceneImportStamp.SidecarDataKey}'; it was imported by an older editor)";
+                }
+            } catch (InvalidDataException exception) {
+                return $"the scene import stamp in its import settings sidecar cannot be read ({exception.Message})";
+            }
+
+            return recorded.DescribeDifference(BuildExpectedSceneImportStamp(settings.Importer.ImporterId, settings.Importer.SourceChecksum));
+        }
+
+        /// <summary>
+        /// Fails when the generated folder of a scene-mode source is missing or stale. Used instead of regenerating the folder when
+        /// <see cref="GeneratedSceneFoldersAreReadOnly"/> is set, so a build never writes authored files.
+        /// </summary>
+        /// <param name="sourcePath">Absolute path of the scene-mode source.</param>
+        /// <param name="settings">Settings loaded for the source.</param>
+        void EnsureGeneratedSceneCurrent(string sourcePath, ModelAssetImportSettings settings) {
+            string reason = DescribeGeneratedSceneStaleness(sourcePath, settings);
+            if (reason.Length != 0) {
+                throw new InvalidOperationException(BuildStaleGeneratedSceneMessage(new[] { DescribeStaleGeneratedScene(sourcePath, reason) }));
+            }
+        }
+
+        /// <summary>
+        /// Checks every scene-mode model source of the project and fails, naming each one, when a generated folder is missing or stale.
+        /// Build packagers call this before packaging, because a build reads the generated folders as they are and never regenerates them.
+        /// </summary>
+        public void EnsureGeneratedScenesCurrent() {
+            EditorAssetPathClassifier classifier = new EditorAssetPathClassifier(projectRootPath);
+            List<string> problems = new List<string>();
+            foreach (string sourcePath in EnumerateAssetSourceFiles()) {
+                if (classifier.Classify(sourcePath) != AssetEntryKind.Model) {
+                    continue;
+                }
+
+                ModelAssetImportSettings settings;
+                if (!TryLoadModelImportSettings(GetSettingsPath(sourcePath), out settings) || settings.Mode != ModelImportMode.Scene) {
+                    continue;
+                }
+
+                UpdateModelImportSettingsChecksum(settings, sourcePath);
+                string reason = DescribeGeneratedSceneStaleness(sourcePath, settings);
+                if (reason.Length != 0) {
+                    problems.Add(DescribeStaleGeneratedScene(sourcePath, reason));
+                }
+            }
+
+            if (problems.Count != 0) {
+                throw new InvalidOperationException(BuildStaleGeneratedSceneMessage(problems));
+            }
+        }
+
+        /// <summary>
+        /// Formats one stale generated folder for the build failure message.
+        /// </summary>
+        /// <param name="sourcePath">Absolute path of the scene-mode source.</param>
+        /// <param name="reason">Why the folder is missing or stale.</param>
+        /// <returns>One line naming the source by its assets-relative path.</returns>
+        string DescribeStaleGeneratedScene(string sourcePath, string reason) {
+            return $"'{Path.GetRelativePath(assetsRootPath, sourcePath).Replace('\\', '/')}': {reason}";
+        }
+
+        /// <summary>
+        /// Builds the failure message for missing or stale generated folders, telling the user to reimport the sources in the editor.
+        /// </summary>
+        /// <param name="problems">One line per affected source.</param>
+        /// <returns>The message.</returns>
+        static string BuildStaleGeneratedSceneMessage(IReadOnlyList<string> problems) {
+            return "The generated scene folder of these scene-mode sources is missing or out of date:" + Environment.NewLine
+                + string.Join(Environment.NewLine, problems) + Environment.NewLine
+                + "Builds read <source>.generated folders as they are and never regenerate them. Reimport these sources in the editor, "
+                + "commit the regenerated folders and build again.";
+        }
+
+        /// <summary>
+        /// Writes one generated scene file with a deterministic authoring id and, when a kind is requested, returns a file-system reference to it.
+        /// </summary>
+        /// <param name="referenceResolver">Resolver that creates the file reference from the written file.</param>
+        /// <param name="folderPath">Absolute path to the generated folder.</param>
+        /// <param name="sourceDirectoryPath">Absolute path to the directory that holds the source file.</param>
+        /// <param name="sourceAssetId">Authoring asset id of the source file; generated ids derive from it.</param>
+        /// <param name="processorSettings">Processor settings applied to generated models.</param>
+        /// <param name="file">File to write.</param>
+        /// <param name="kind">Asset category to reference, or <see cref="AssetEntryKind.Unknown"/> when no reference is needed.</param>
+        /// <param name="producedPaths">Receives the absolute path of the written file.</param>
+        /// <returns>Reference to the written file, or null when no kind was requested.</returns>
+        SceneAssetReference PublishSceneGeneratedFile(
+            EditorAssetReferenceResolver referenceResolver,
+            string folderPath,
+            string sourceDirectoryPath,
+            string sourceAssetId,
+            ModelAssetProcessorSettings processorSettings,
+            ImportedSceneGeneratedFile file,
+            AssetEntryKind kind,
+            HashSet<string> producedPaths) {
+            string fullPath = Path.GetFullPath(Path.Combine(folderPath, file.RelativePathInFolder.Replace('/', Path.DirectorySeparatorChar)));
+            EnsurePathBeneathRoot(folderPath, fullPath, "Generated scene file");
+            string authoringAssetId = ResolveGeneratedSceneAssetId(fullPath, sourceAssetId, file.RelativePathInFolder);
+            Asset asset = file.Asset;
+            if (file.SourceBytes != null) {
+                PublishSceneSourceFile(fullPath, file.SourceBytes, authoringAssetId, producedPaths);
+            } else if (asset is ShaderMaterialAsset materialAsset) {
+                string relativeMaterialPath = Path.GetRelativePath(sourceDirectoryPath, fullPath).Replace('\\', '/');
+                ImportedModelMaterialAsset generatedMaterial = new ImportedModelMaterialAsset(
+                    Path.GetFileNameWithoutExtension(fullPath),
+                    relativeMaterialPath,
+                    materialAsset);
+                MaterialAssetSettingsService settingsService = new MaterialAssetSettingsService(projectRootPath);
+                MaterialAssetImportSettings materialSettings = CreateGeneratedMaterialSettings(generatedMaterial);
+                EnsureDirectoryForFile(fullPath);
+                if (File.Exists(fullPath)) {
+                    settingsService.Save(fullPath, materialSettings);
+                } else {
+                    settingsService.Save(fullPath, materialSettings, authoringAssetId, null);
+                }
+            } else {
+                if (string.IsNullOrWhiteSpace(asset.Id)) {
+                    asset.Id = sourceAssetId + "#" + file.RelativePathInFolder;
+                }
+                asset.AuthoringAssetId = authoringAssetId;
+                asset.FormerAuthoringAssetIds = Array.Empty<string>();
+                asset.RuntimeAssetId = RuntimeAssetIdGenerator.Generate(asset.Id);
+                if (asset is ModelAsset modelAsset) {
+                    ModelAssetProcessor.Apply(modelAsset, processorSettings);
+                }
+                WriteSerializedFile(fullPath, stream => AssetSerializer.Serialize(stream, asset));
+                if (!new EditorAssetPathClassifier(projectRootPath).UsesEmbeddedIdentity(fullPath)) {
+                    // Files in a runtime layout (such as plugin clips) carry no identity, so the deterministic id lives in the
+                    // .hmeta sidecar. The sidecar is produced output too; otherwise the stale sweep deletes it and the id is lost.
+                    AssetIdentityMetadataService identityService = new AssetIdentityMetadataService(projectRootPath);
+                    identityService.LoadOrCreate(fullPath, authoringAssetId);
+                    producedPaths.Add(identityService.GetMetadataPath(fullPath));
+                }
+            }
+
+            producedPaths.Add(fullPath);
+            if (kind == AssetEntryKind.Unknown) {
+                return null;
+            }
+
+            return referenceResolver.CreateFileReference(fullPath, kind);
+        }
+
+        /// <summary>
+        /// Reads a file a scene source refers to, such as an external texture image. The path must be relative, the file must lie beneath
+        /// the project assets root (so "../textures/a.png" is fine but leaving the assets is not) and no part of the path may be a reparse point.
+        /// </summary>
+        /// <param name="sourceDirectoryPath">Absolute path of the folder that holds the source file.</param>
+        /// <param name="relativePath">Path as the source names it.</param>
+        /// <param name="materialName">Name of the material that uses the file, for errors.</param>
+        /// <returns>The file content.</returns>
+        byte[] ReadSceneExternalFile(string sourceDirectoryPath, string relativePath, string materialName) {
+            if (string.IsNullOrWhiteSpace(relativePath) || Path.IsPathRooted(relativePath) || relativePath.StartsWith("/", StringComparison.Ordinal)
+                || relativePath.StartsWith("\\", StringComparison.Ordinal) || relativePath.Contains(':')) {
+                throw new InvalidOperationException($"Material '{materialName}' uses the texture '{relativePath}', which is not a relative path inside the project assets.");
+            }
+
+            string fullPath = Path.GetFullPath(Path.Combine(sourceDirectoryPath, relativePath.Replace('/', Path.DirectorySeparatorChar)));
+            try {
+                EnsurePathBeneathRoot(assetsRootPath, fullPath, "External scene file");
+            } catch (InvalidDataException exception) {
+                throw new InvalidOperationException($"Material '{materialName}' uses the texture '{relativePath}', which lies outside the project assets.", exception);
+            }
+            if (!File.Exists(fullPath)) {
+                throw new FileNotFoundException($"Material '{materialName}' uses the texture '{relativePath}', which was not found next to the source file.", fullPath);
+            }
+
+            EditorAuthoringTransactionRecoveryService.ValidateNoReparsePath(fullPath, projectRootPath);
+            return EditorAuthoringMutationScope.ReadAllBytes(projectRootPath, fullPath);
+        }
+
+        /// <summary>
+        /// Writes a raw generated source file (such as a texture image) byte for byte, gives it its deterministic identity in an
+        /// <c>.hmeta</c> sidecar and, for textures, creates the import settings sidecar through the regular texture import path. The
+        /// sidecars are produced output too, otherwise the stale sweep deletes them and the identity is lost.
+        /// </summary>
+        /// <param name="fullPath">Absolute path of the generated file.</param>
+        /// <param name="sourceBytes">File content.</param>
+        /// <param name="authoringAssetId">Deterministic authoring id of the file.</param>
+        /// <param name="producedPaths">Receives the absolute paths of the sidecars.</param>
+        void PublishSceneSourceFile(string fullPath, byte[] sourceBytes, string authoringAssetId, HashSet<string> producedPaths) {
+            WriteSerializedFile(fullPath, stream => stream.Write(sourceBytes, 0, sourceBytes.Length));
+            AssetIdentityMetadataService identityService = new AssetIdentityMetadataService(projectRootPath);
+            identityService.LoadOrCreate(fullPath, authoringAssetId);
+            producedPaths.Add(identityService.GetMetadataPath(fullPath));
+            if (IsTextureExtension(Path.GetExtension(fullPath))) {
+                SaveTextureImportSettings(fullPath, LoadOrCreateTextureImportSettings(fullPath));
+                producedPaths.Add(GetSettingsPath(fullPath));
+            }
+        }
+
+        /// <summary>
+        /// Resolves the authoring id of a generated scene file: an existing file keeps its id, and a new file gets an id derived from the
+        /// source file's authoring id and its path inside the folder. The derivation ignores the source bytes, the processor settings and the
+        /// platform, so a deleted folder regenerates with the same ids, and two copies of one source never share an id.
+        /// </summary>
+        /// <param name="fullPath">Absolute path of the generated file.</param>
+        /// <param name="sourceAssetId">Authoring asset id of the source file.</param>
+        /// <param name="relativePathInFolder">Forward-slash path inside the generated folder.</param>
+        /// <returns>Lowercase 32-character hexadecimal asset id.</returns>
+        string ResolveGeneratedSceneAssetId(string fullPath, string sourceAssetId, string relativePathInFolder) {
+            if (File.Exists(fullPath)) {
+                string existingId;
+                try {
+                    existingId = new AssetIdentityMetadataService(projectRootPath).Load(fullPath).AssetId;
+                } catch (InvalidOperationException exception) {
+                    throw new InvalidOperationException(
+                        $"The identity of the existing generated file '{fullPath}' could not be read, so it cannot be reimported without breaking references. Delete the file to regenerate it.",
+                        exception);
+                }
+                if (string.IsNullOrWhiteSpace(existingId)) {
+                    throw new InvalidOperationException($"The existing generated file '{fullPath}' has no asset id. Delete the file to regenerate it.");
+                }
+
+                return existingId;
+            }
+
+            byte[] hash = System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(sourceAssetId + "\n" + relativePathInFolder));
+            return Convert.ToHexString(hash, 0, 16).ToLowerInvariant();
+        }
+
+        /// <summary>
+        /// Determines whether a file is a platform override sidecar of a produced material. The material settings service writes them as
+        /// "material path" + "." + platform + optional "." + environment + the settings extension, next to the material.
+        /// </summary>
+        /// <param name="existingPath">Absolute path of the file found in the generated folder.</param>
+        /// <param name="producedPath">Absolute path of a file the current import produced.</param>
+        /// <param name="comparison">Path comparison for the current platform.</param>
+        /// <returns>True when the file follows the override sidecar naming of the produced file.</returns>
+        static bool IsPlatformOverrideSidecar(string existingPath, string producedPath, StringComparison comparison) {
+            if (!existingPath.StartsWith(producedPath + ".", comparison) || !existingPath.EndsWith(SettingsExtension, comparison)
+                || existingPath.Length <= producedPath.Length + 1 + SettingsExtension.Length) {
+                return false;
+            }
+
+            string qualifiers = existingPath.Substring(producedPath.Length + 1, existingPath.Length - producedPath.Length - 1 - SettingsExtension.Length);
+            return qualifiers.IndexOfAny(new[] { Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar }) < 0;
+        }
+
+        /// <summary>
+        /// Deletes files inside the generated folder that the current import did not produce, including the platform override files
+        /// stored next to produced materials. Nothing outside the folder is touched.
+        /// </summary>
+        /// <param name="folderPath">Absolute path to the generated folder.</param>
+        /// <param name="producedPaths">Absolute paths written by the current import.</param>
+        void DeleteStaleSceneFiles(string folderPath, HashSet<string> producedPaths) {
+            if (!Directory.Exists(folderPath)) {
+                return;
+            }
+
+            StringComparison comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+            foreach (string existingPath in Directory.EnumerateFiles(folderPath, "*", SearchOption.AllDirectories).ToArray()) {
+                bool produced = false;
+                foreach (string producedPath in producedPaths) {
+                    if (string.Equals(existingPath, producedPath, comparison) || IsPlatformOverrideSidecar(existingPath, producedPath, comparison)) {
+                        produced = true;
+                        break;
+                    }
+                }
+                if (!produced) {
+                    EditorAuthoringMutationScope.DeleteLeaf(projectRootPath, existingPath);
+                }
+            }
         }
 
         /// <summary>
@@ -829,7 +1238,7 @@ namespace helengine.editor {
             settings.FieldValues["emissive-texture-id"] = materialAsset.EmissiveTextureAssetId ?? string.Empty;
             settings.FieldValues["casts-shadow"] = "true";
             settings.FieldValues["receives-shadow"] = "true";
-            settings.FieldValues["base-color"] = "#FFFFFFFF";
+            settings.FieldValues["base-color"] = EditorColorUtils.FormatHtmlColor(ResolveGeneratedMaterialBaseColor(materialAsset));
 
             if (string.Equals(settings.FieldValues["use-custom-shader"], "true", StringComparison.Ordinal)) {
                 settings.FieldValues["shader-asset-id"] = materialAsset.ShaderAssetId ?? string.Empty;
@@ -838,6 +1247,39 @@ namespace helengine.editor {
             }
 
             return settings;
+        }
+
+        /// <summary>
+        /// Reads the base colour a generated material carries in its base-colour constant buffer, quantised to the 8-bit channels the
+        /// authored <c>base-color</c> field stores. A material without that buffer is opaque white.
+        /// </summary>
+        /// <param name="materialAsset">Generated material asset returned by the model or scene importer.</param>
+        /// <returns>Base colour as an 8-bit RGBA value.</returns>
+        byte4 ResolveGeneratedMaterialBaseColor(ShaderMaterialAsset materialAsset) {
+            if (materialAsset.ConstantBuffers != null) {
+                for (int index = 0; index < materialAsset.ConstantBuffers.Length; index++) {
+                    MaterialConstantBufferAsset buffer = materialAsset.ConstantBuffers[index];
+                    if (buffer != null && string.Equals(buffer.Name, StandardMaterialBaseColorDefaults.BaseColorBufferName, StringComparison.Ordinal)) {
+                        float4 color = StandardMaterialBaseColorDefaults.ReadConstantBufferData(buffer.Data);
+                        return new byte4(
+                            QuantizeColorChannel(color.X.ToSingle()),
+                            QuantizeColorChannel(color.Y.ToSingle()),
+                            QuantizeColorChannel(color.Z.ToSingle()),
+                            QuantizeColorChannel(color.W.ToSingle()));
+                    }
+                }
+            }
+
+            return new byte4(255, 255, 255, 255);
+        }
+
+        /// <summary>
+        /// Rounds a 0..1 colour channel to the nearest 8-bit value.
+        /// </summary>
+        /// <param name="channel">Channel value; clamped to 0..1.</param>
+        /// <returns>8-bit channel value.</returns>
+        static byte QuantizeColorChannel(float channel) {
+            return (byte)Math.Round(Math.Min(1f, Math.Max(0f, channel)) * 255f, MidpointRounding.AwayFromZero);
         }
 
         /// <summary>
@@ -999,7 +1441,10 @@ namespace helengine.editor {
                 }
 
                 string outputPath = GetModelAssetPath(settings.Importer.ProcessedAssetId);
-                if (HasCurrentCachedAsset(outputPath, EditorAssetBinaryValueKind.ModelAsset)) {
+                // The processed id excludes the generated folder and the contributor set, so a current cache model alone does not mean a
+                // scene-mode source is up to date: a deleted folder or an added or removed scene contributor also needs a reimport.
+                if (HasCurrentCachedAsset(outputPath, EditorAssetBinaryValueKind.ModelAsset)
+                    && (settings.Mode != ModelImportMode.Scene || DescribeGeneratedSceneStaleness(sourcePath, settings).Length == 0)) {
                     continue;
                 }
 
@@ -1344,13 +1789,14 @@ namespace helengine.editor {
                 || header.FormatId != EditorAssetBinarySerializer.FormatId
                 || header.RecordKind != (ushort)ModelAssetImportSettingsBinarySerializer.RecordKind
                 || header.ValueKind != (ushort)AssetImportSettingsBinaryValueKind.ModelAssetImportSettings
-                || header.Version != ModelAssetImportSettingsBinarySerializer.CurrentVersion) {
+                || !ModelAssetImportSettingsBinarySerializer.IsReadableVersion(header.Version)) {
                 string found = header == null
                     ? "no HELE header"
                     : $"record kind {header.RecordKind}, value kind {header.ValueKind}, version {header.Version}";
                 Logger.WriteWarning(
                     $"Model import settings sidecar '{settingsPath}' is not current model import settings ({found}; current version " +
                     $"{ModelAssetImportSettingsBinarySerializer.CurrentVersion}). It is skipped while resolving runtime model ids. " +
+                    "Versions " + ModelAssetImportSettingsBinarySerializer.VersionWithoutImportMode + " and " + ModelAssetImportSettingsBinarySerializer.VersionWithoutSidecarData + " are also readable. " +
                     "Regenerate the model import settings sidecar.");
                 settings = null;
                 return false;
@@ -2306,6 +2752,15 @@ namespace helengine.editor {
                 if (settings.Processor.Platforms.Count == 0 && settings.Processor.Environments.Count == 0) {
                     settings.Processor = existingSettings.Processor;
                 }
+                // The intent rarely knows the sidecar data block; keep every published entry it does not set itself, including
+                // entries whose owner is not loaded here, so regenerating a texture never drops them.
+                IReadOnlyList<string> existingKeys = existingSettings.Importer.SidecarData.Keys;
+                for (int index = 0; index < existingKeys.Count; index++) {
+                    if (!settings.Importer.SidecarData.ContainsKey(existingKeys[index])) {
+                        existingSettings.Importer.SidecarData.TryGetRaw(existingKeys[index], out byte[] payload);
+                        settings.Importer.SidecarData.SetRaw(existingKeys[index], payload);
+                    }
+                }
             }
 
             RepairTextureImporterId(sourcePath, settings);
@@ -3150,6 +3605,11 @@ namespace helengine.editor {
                 (processorSettings.FlipWinding ? "1" : "0"), "\n",
                 tessellateFlag, "\n",
                 tessellationMaxEdgeLength);
+            if (settings.Mode == ModelImportMode.Scene) {
+                // Single-model identities stay byte-identical; only scene imports add the mode, so switching a file between the
+                // modes changes the cache id and the existing up-to-date check re-imports it.
+                identity = identity + "\nscene";
+            }
             byte[] identityBytes = System.Text.Encoding.UTF8.GetBytes(identity);
             byte[] hashBytes = System.Security.Cryptography.SHA256.HashData(identityBytes);
             return Convert.ToHexString(hashBytes).ToLowerInvariant();

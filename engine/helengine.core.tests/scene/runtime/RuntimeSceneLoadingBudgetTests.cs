@@ -63,6 +63,32 @@ namespace helengine.core.tests.scene.runtime {
             operation.Dispose();
         }
 
+        /// <summary>Visits replacement UI children after their parent's readiness callback instead of dereferencing destroyed snapshot entries.</summary>
+        [Fact]
+        public void ReadinessCanReplaceInitializedChildren() {
+            Core core = CreateCore(8d);
+            ScenePreparationProbeDeserializer probe = new ScenePreparationProbeDeserializer("test.probe");
+            using RuntimeSceneLoadOperation operation = CreateOperation(core, probe, new SceneEntityAsset {
+                Enabled = true, Components = new[] { Record("test.probe") },
+                Children = new[] { new SceneEntityAsset { Enabled = true, Components = new[] { Record("test.probe") } } }
+            });
+            while (probe.Probes.Count < 2) { operation.Advance(); }
+            ScenePreparationProbeComponent replacement = new ScenePreparationProbeComponent();
+            probe.Probes[0].OnPrepared = entity => {
+                Assert.Single(entity.Children).Dispose();
+                Entity child = new Entity(core);
+                child.InitComponents(); child.InitChildren();
+                entity.AddChild(child);
+                child.AddComponent(replacement);
+                child.InitializeHierarchy();
+            };
+            while (!operation.IsCompleted) { operation.Advance(); }
+            Assert.Equal(1, replacement.InitializedCount);
+            Assert.Equal(1, replacement.PreparedCount);
+            Assert.Equal(0, probe.Probes[1].PreparedCount);
+            Assert.True(Assert.Single(operation.Result.RootEntities).IsHierarchyEnabled);
+        }
+
         /// <summary>Ensures a preparation failure propagates while all target roots remain hidden and progress remains incomplete.</summary>
         [Fact]
         public void ReadinessFailureDoesNotPublishTarget() {

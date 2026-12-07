@@ -10,6 +10,8 @@ namespace helengine.painting.tests {
         /// <summary>Models release of all queued GPU marks.</summary>
         public void Suspend() { Stamps.Clear(); }
         /// <summary>Clears the in-memory surface state for a replay.</summary>
+        /// <summary>Records restoration without changing authored test input.</summary>
+        public void RestoreRaster(byte[] pixels,int width,int height,long revision){Reset(revision);}
         public void Reset(long revision) { Stamps.Clear(); }
         /// <summary>Copies the supplied values or explicitly rejects a failed surface.</summary>
         public void Append(PaintStamp[] stamps,int count,PaintBlendMode mode,long revision) {

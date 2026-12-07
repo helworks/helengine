@@ -50,9 +50,6 @@ namespace helengine {
         /// <summary>Owns initialization cursors; callbacks can change children before those children are visited.</summary>
         [NativeOwnedMember]
         List<RuntimeSceneEntityLoadCursor> InitializationCursors;
-        /// <summary>Owns only a container borrowing current live entities for layout and preparation callbacks.</summary>
-        [NativeOwnedMember]
-        List<Entity> LiveEntities;
         /// <summary>Owns the mesh preparation service shared across individual component steps.</summary>
         [NativeOwnedMember]
         RuntimeMeshPreparationService MeshPreparation;
@@ -82,7 +79,6 @@ namespace helengine {
             EntityCursors = new List<RuntimeSceneEntityLoadCursor>();
             ActiveCursors = new List<int>();
             InitializationCursors = new List<RuntimeSceneEntityLoadCursor>();
-            LiveEntities = new List<Entity>();
             MeshPreparation = new RuntimeMeshPreparationService();
             SceneLoadService.BeginTrackedLoad();
         }
@@ -313,19 +309,25 @@ namespace helengine {
             });
             entity.BeginSceneInitialization();
             ActiveCursors.Add(InitializationCursors.Count - 1);
-            LiveEntities.Add(entity);
         }
 
-        /// <summary>Resolves core layout, then runs only explicit readiness callbacks; gameplay and input updates never run here.</summary>
+        /// <summary>Traverses current children after each parent's callbacks, so UI replacement never leaves stale descendant borrows.</summary>
         void PreparePresentationStep() {
-            if (EntityIndex == LiveEntities.Count) {
-                MoveToPhase(Phase == RuntimeSceneLoadPhase.ResolveLayout
-                    ? RuntimeSceneLoadPhase.PreparePresentation : RuntimeSceneLoadPhase.Publish);
+            if (ActiveCursors.Count == 0) {
+                if (EntityIndex == RootEntities.Count) {
+                    MoveToPhase(Phase == RuntimeSceneLoadPhase.ResolveLayout
+                        ? RuntimeSceneLoadPhase.PreparePresentation : RuntimeSceneLoadPhase.Publish);
+                    return;
+                }
+                PushPresentationCursor(RootEntities[EntityIndex]);
+                EntityIndex++;
                 return;
             }
-            Entity entity = LiveEntities[EntityIndex];
-            if (entity.Components != null && ComponentIndex < entity.Components.Count) {
-                Component component = entity.Components[ComponentIndex];
+            RuntimeSceneEntityLoadCursor cursor = InitializationCursors[ActiveCursors[ActiveCursors.Count - 1]];
+            Entity entity = cursor.Entity;
+            if (entity.Components != null && cursor.NextComponent < cursor.ComponentLimit && cursor.NextComponent < entity.Components.Count) {
+                Component component = entity.Components[cursor.NextComponent];
+                cursor.NextComponent++;
                 if (Phase == RuntimeSceneLoadPhase.ResolveLayout) {
                     if (component is ViewportComponent viewport) {
                         viewport.PrepareSceneLayout();
@@ -337,11 +339,21 @@ namespace helengine {
                 } else if (ComponentExecutionPolicy.ShouldRunComponentLifecycle(component, entity)) {
                     component.ScenePrepared(entity);
                 }
-                ComponentIndex++;
+            } else if (entity.Children != null && cursor.NextChild < entity.Children.Count) {
+                Entity child = entity.Children[cursor.NextChild];
+                cursor.NextChild++;
+                PushPresentationCursor(child);
             } else {
-                EntityIndex++;
-                ComponentIndex = 0;
+                ActiveCursors.RemoveAt(ActiveCursors.Count - 1);
             }
+        }
+
+        /// <summary>Retains a live traversal cursor without capturing descendants before their parent can replace them.</summary>
+        void PushPresentationCursor([NativeRetainsBorrow] Entity entity) {
+            InitializationCursors.Add(new RuntimeSceneEntityLoadCursor(null, entity, 0, 0) {
+                ComponentLimit = entity.Components == null ? 0 : entity.Components.Count
+            });
+            ActiveCursors.Add(InitializationCursors.Count - 1);
         }
 
         /// <summary>
@@ -354,10 +366,6 @@ namespace helengine {
             NativeOwnership.Release(ref EntityCursors);
             NativeOwnership.Release(ref ActiveCursors);
             NativeOwnership.Release(ref InitializationCursors);
-            if (LiveEntities != null) {
-                NativeOwnership.DetachOwned(LiveEntities);
-            }
-            NativeOwnership.Release(ref LiveEntities);
             NativeOwnership.Release(ref MeshPreparation);
             IsDisposedValue = true;
         }
