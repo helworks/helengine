@@ -4,7 +4,20 @@ namespace helengine {
     /// </summary>
     [RunInEditor]
     public sealed class ClipRectComponent : Component, IClipRegion2D, IAnchorSizeProvider {
+        /// <summary>Stores the clip extent independently of the descendants it constrains.</summary>
         int2 SizeValue;
+
+        /// <summary>Adding an ancestor clip changes every affected descendant's visible geometry.</summary>
+        public override void ComponentAdded(Entity entity) {
+            base.ComponentAdded(entity);
+            OwnerCore.ObjectManager.InvalidateRender2D(ushort.MaxValue);
+        }
+
+        /// <summary>Removing a clip exposes previously clipped descendant pixels.</summary>
+        public override void ComponentRemoved(Entity entity) {
+            OwnerCore.ObjectManager.InvalidateRender2D(ushort.MaxValue);
+            base.ComponentRemoved(entity);
+        }
 
         /// <summary>
         /// Gets or sets the clip rectangle size in pixels.
@@ -16,7 +29,9 @@ namespace helengine {
                     throw new ArgumentOutOfRangeException(nameof(value), "Clip rectangle size must not be negative.");
                 }
 
+                if (SizeValue.X == value.X && SizeValue.Y == value.Y) { return; }
                 SizeValue = value;
+                if (Parent != null && Parent.IsHierarchyEnabled) { OwnerCore.ObjectManager.InvalidateRender2D(ushort.MaxValue); }
             }
         }
 

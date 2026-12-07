@@ -24,6 +24,9 @@ namespace helengine {
             DepthPrepassMode = other.DepthPrepassMode;
             ShadowDistance = other.ShadowDistance;
             PostProcessTier = other.PostProcessTier;
+            CacheIsolatedColorLayer = other.CacheIsolatedColorLayer;
+            ColorLayerRevision = other.ColorLayerRevision;
+            AutomaticUiInvalidation = other.AutomaticUiInvalidation;
         }
 
         /// <summary>
@@ -40,5 +43,20 @@ namespace helengine {
         /// Gets or sets the authored post-processing tier for the camera.
         /// </summary>
         public PostProcessTier PostProcessTier { get; set; }
+
+        /// <summary>Opts into a retained color image for a depth-independent camera pass. Backends may render directly.
+        /// The owner must advance ColorLayerRevision for any visual change, including transforms, materials,
+        /// lights, UI, animation and mutable texture completion. Never use for cameras sharing depth or temporal effects.</summary>
+        [ScenePersistenceIgnore]
+        public bool CacheIsolatedColorLayer { get; set; }
+
+        /// <summary>Owner-controlled visual generation; changing this value refreshes the complete retained pass.</summary>
+        [ScenePersistenceIgnore]
+        public long ColorLayerRevision { get; set; }
+
+        /// <summary>Lets built-in 2D components invalidate this isolated UI pass automatically.
+        /// Backends must reject mixed 3D queues; custom drawables must report their visual changes through ObjectManager.</summary>
+        [ScenePersistenceIgnore]
+        public bool AutomaticUiInvalidation { get; set; }
     }
 }

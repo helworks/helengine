@@ -3,6 +3,8 @@ namespace helengine {
     /// Abstract base for 2D rendering backends.
     /// </summary>
     public abstract class RenderManager2D : IDisposable {
+        /// <summary>Gets or sets the host-owned optional system text service; the host must outlive its renderer and retire cached textures before disposal.</summary>
+        public ISystemTextBackend SystemTextBackend { get; set; }
         /// <summary>
         /// Lazily created renderer-owned one-pixel fallback textures. These
         /// values intentionally live on the renderer rather than in a
@@ -12,10 +14,21 @@ namespace helengine {
         RuntimeTexture PixelTextureValue;
         RuntimeTexture BlackPixelTextureValue;
 
+#if HELENGINE_ENV_DEBUG
+        /// <summary>Debug-only final marker state; it borrows already-loaded fonts and owns no scene resources.</summary>
+        [NativeOwnedMember] RuntimeDebugBuildIndicator DebugBuildIndicatorValue;
+#endif
+
         /// <summary>
         /// Core that owns this renderer.
         /// </summary>
         public Core OwnerCore { get; internal set; }
+
+        /// <summary>Notifies retained UI that a mutable texture has received ordered GPU writes.
+        /// Backends call after successful submission, never while merely reading a texture or composing an internal cache.</summary>
+        public void NotifyTextureContentChanged() {
+            if (OwnerCore != null) { OwnerCore.ObjectManager.InvalidateRender2D(ushort.MaxValue); }
+        }
 
         /// <summary>
         /// Gets the renderer-owned opaque white one-pixel texture.
@@ -43,6 +56,58 @@ namespace helengine {
             }
         }
 
+        /// <summary>Builds borrowed full-output commands for the final DEBUG pass; release environments never allocate or render a marker.</summary>
+        /// <param name="framebufferWidth">Physical output width in pixels, independent of camera viewports.</param>
+        /// <param name="framebufferHeight">Physical output height in pixels, independent of camera viewports.</param>
+        /// <returns>Commands to consume immediately after all cameras, or null without a debug environment, visible target or usable loaded font.</returns>
+        [NativeBorrowedReturn]
+        public RenderCommandList2D BuildDebugBuildIndicatorCommands(int framebufferWidth, int framebufferHeight) {
+#if HELENGINE_ENV_DEBUG
+            return DebugBuildIndicatorValue == null ? null : DebugBuildIndicatorValue.Build(framebufferWidth, framebufferHeight);
+#else
+            return null;
+#endif
+        }
+
+        /// <summary>Registers an already-loaded font without transferring its atlas ownership or loading another asset.</summary>
+        /// <remarks>Release builds keep no marker, so the font is only borrowed for the call there.</remarks>
+        internal void RegisterDebugBuildIndicatorFont(
+#if HELENGINE_ENV_DEBUG
+            [NativeRetainsBorrow]
+#else
+            [NativeNoEscape]
+#endif
+            FontAsset font) {
+            if (font == null) {
+                throw new ArgumentNullException(nameof(font));
+            }
+#if HELENGINE_ENV_DEBUG
+            if (DebugBuildIndicatorValue == null) {
+                NativeOwnership.DisposeAndRelease(ref DebugBuildIndicatorValue);
+                DebugBuildIndicatorValue = new RuntimeDebugBuildIndicator(this);
+            }
+            DebugBuildIndicatorValue.RegisterFont(font);
+#endif
+        }
+
+        /// <summary>Clears borrowed marker references before the registered font is disposed or deleted.</summary>
+        internal void UnregisterDebugBuildIndicatorFont([NativeNoEscape] FontAsset font) {
+#if HELENGINE_ENV_DEBUG
+            if (DebugBuildIndicatorValue != null) {
+                DebugBuildIndicatorValue.UnregisterFont(font);
+            }
+#endif
+        }
+
+        /// <summary>Invalidates cached marker geometry when a registered font receives a processed or cooked replacement atlas.</summary>
+        internal void InvalidateDebugBuildIndicatorFont() {
+#if HELENGINE_ENV_DEBUG
+            if (DebugBuildIndicatorValue != null) {
+                DebugBuildIndicatorValue.Invalidate();
+            }
+#endif
+        }
+
         /// <summary>
         /// Builds a runtime texture from raw texture data.
         /// </summary>
@@ -50,11 +115,47 @@ namespace helengine {
         /// <returns>Runtime texture instance.</returns>
         public abstract RuntimeTexture BuildTextureFromRaw([NativeNoEscape] TextureAsset data);
 
+        /// <summary>Uploads an immutable RGBA texture with a complete mip chain. Unsupported backends fail explicitly.</summary>
+        public virtual RuntimeTexture BuildMipmappedTextureFromRaw([NativeNoEscape] TextureAsset data) {
+            throw new NotSupportedException("This renderer does not support immutable mipmapped texture uploads.");
+        }
+
         /// <summary>
         /// Gets whether runtime UI font atlases may use independent RGB coverage rather than ordinary alpha coverage.
         /// Backends must explicitly opt in after implementing both subpixel blending and grayscale fallback.
         /// </summary>
         public virtual bool SupportsRgbFontCoverage => false;
+
+        /// <summary>Enqueues a bounded exact texture region without waiting for GPU completion. Returns a caller-owned operation, or null while the backend's physical readback slot is occupied.</summary>
+        /// <remarks>The source is borrowed only for this call; accepted work retains native resources independently. A maximum 128 by 128 region prevents input-driven full-frame readbacks. Unsupported formats/backends fail explicitly.</remarks>
+        [NativeOwnedReturn]
+        public ITextureReadbackOperation ReadTextureRegionAsync([NativeNoEscape] RuntimeTexture texture, int x, int y, int width, int height) {
+            if (texture == null) {
+                throw new ArgumentNullException(nameof(texture));
+            }
+            if (texture.IsDisposed) {
+                throw new ObjectDisposedException(nameof(texture));
+            }
+            if (x < 0 || x >= texture.Width) {
+                throw new ArgumentOutOfRangeException(nameof(x));
+            }
+            if (y < 0 || y >= texture.Height) {
+                throw new ArgumentOutOfRangeException(nameof(y));
+            }
+            if (width <= 0 || width > 128 || (long)x + width > texture.Width) {
+                throw new ArgumentOutOfRangeException(nameof(width));
+            }
+            if (height <= 0 || height > 128 || (long)y + height > texture.Height) {
+                throw new ArgumentOutOfRangeException(nameof(height));
+            }
+            return ReadTextureRegionAsyncCore(texture, x, y, width, height);
+        }
+
+        /// <summary>Enqueues a validated readback using backend-owned resources; existing renderers explicitly reject unsupported asynchronous copying.</summary>
+        [NativeOwnedReturn]
+        protected virtual ITextureReadbackOperation ReadTextureRegionAsyncCore([NativeNoEscape] RuntimeTexture texture, int x, int y, int width, int height) {
+            throw new NotSupportedException("This renderer does not support asynchronous texture-region readback.");
+        }
 
         /// <summary>
         /// Updates one pixel rectangle in a renderer-owned runtime texture from an RGBA8 source buffer.
@@ -128,6 +229,7 @@ namespace helengine {
             }
 
             UpdateTextureRegionCore(texture, x, y, width, height, rgba8, sourceRowPitch);
+            NotifyTextureContentChanged();
         }
 
         /// <summary>
@@ -216,6 +318,9 @@ namespace helengine {
         /// Releases resources owned by the render manager.
         /// </summary>
         public virtual void Dispose() {
+#if HELENGINE_ENV_DEBUG
+            NativeOwnership.DisposeAndRelease(ref DebugBuildIndicatorValue);
+#endif
             DisposeDefaultTextures();
         }
 
@@ -225,6 +330,9 @@ namespace helengine {
         /// still available.
         /// </summary>
         protected void DisposeDefaultTextures() {
+#if HELENGINE_ENV_DEBUG
+            NativeOwnership.DisposeAndRelease(ref DebugBuildIndicatorValue);
+#endif
             if (PixelTextureValue != null) {
                 ReleaseTexture(PixelTextureValue);
                 PixelTextureValue = null;

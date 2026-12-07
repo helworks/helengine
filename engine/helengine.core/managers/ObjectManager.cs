@@ -14,12 +14,17 @@ namespace helengine {
         bool UpdateLoopActive;
 
         /// <summary>
+        /// Indicates that removed updateables left empty slots which must be compacted after the active sweep.
+        /// </summary>
+        bool HasRemovedUpdateables;
+
+        /// <summary>
         /// Tracks the number of update passes executed so early-frame crash diagnostics can be correlated with one specific pass.
         /// </summary>
         int DiagnosticUpdatePassCount;
 
         /// <summary>
-        /// Holds update list changes requested during the active update loop.
+        /// Holds registrations requested during the active update loop; removal cancels their borrowed references immediately.
         /// </summary>
         readonly List<PendingUpdateOperation> PendingUpdateOperations;
 
@@ -343,7 +348,8 @@ namespace helengine {
         }
 
         /// <summary>
-        /// Removes an object from the update list.
+        /// Unregisters an object immediately. During iteration its slot is cleared without shifting later entries,
+        /// so callers may dispose it before the sweep finishes; a later registration starts on the next sweep.
         /// </summary>
         /// <param name="entity">Updateable to remove.</param>
         /// <param name="lastUpdateOrder">Update order value captured before removal.</param>
@@ -353,23 +359,40 @@ namespace helengine {
             }
 
             if (UpdateLoopActive) {
-                QueueUpdateOperation(entity, false);
+                InvalidateUpdateable(entity);
                 return;
             }
 
             RemoveUpdateableFromList(entity);
         }
 
-        /// <summary>
-        /// Registers a 2D drawable with all matching cameras.
-        /// </summary>
-        /// <param name="drawable">Drawable to register.</param>
+        /// <summary>Marks automatically retained UI cameras stale after a visual mutation on matching layers.
+        /// Custom drawables and GPU writers must call this after changing visible data; manual camera revisions are untouched.</summary>
+        public void InvalidateRender2D(ushort layerMask) {
+            if (layerMask == 0) { return; }
+            for (int i = 0; i < Cameras.Count; i++) {
+                ICamera camera = Cameras[i];
+                CameraRenderSettings settings = camera.RenderSettings;
+                if ((camera.LayerMask & layerMask) != 0 && settings.AutomaticUiInvalidation) {
+
+                    if (settings.ColorLayerRevision == long.MaxValue) {
+                        OwnerCore.RenderManager3D.ReleaseCameraColorCache(camera);
+                        settings.ColorLayerRevision = 0;
+                    } else {
+                        settings.ColorLayerRevision++;
+                    }
+                }
+            }
+        }
+
+        /// <summary>Registers one visible drawable and invalidates the receiving retained UI passes.</summary>
         public void RegisterForRender2D(IDrawable2D drawable) {
             if (ContainsReference(Drawables2D, drawable)) {
                 return;
             }
 
             Drawables2D.Add(drawable);
+            InvalidateRender2D(drawable.Parent.LayerMask);
 
             for (int i = 0; i < Cameras.Count; i++) {
                 ICamera camera = Cameras[i];
@@ -388,6 +411,7 @@ namespace helengine {
         /// <param name="drawable">Drawable to remove.</param>
         public void RemoveFromRender2D(IDrawable2D drawable) {
             RemoveByReference(Drawables2D, drawable);
+            InvalidateRender2D(ushort.MaxValue);
 
             for (int i = 0; i < Cameras.Count; i++) {
                 ICamera camera = Cameras[i];
@@ -529,6 +553,9 @@ namespace helengine {
                 return;
             }
 
+            if (OwnerCore != null && OwnerCore.RenderManager3D != null) {
+                OwnerCore.RenderManager3D.ReleaseCameraColorCache(camera);
+            }
             RemoveByReference(Cameras, camera);
             if (OwnerCore != null && OwnerCore.PointerInteractionSystem != null) {
                 OwnerCore.PointerInteractionSystem.ClearInteractionsForCamera(camera);
@@ -565,10 +592,9 @@ namespace helengine {
                 return false;
             }
 
-            if (camera is CameraComponent cameraComponent &&
-                cameraComponent.FilterEditorHiddenEntities &&
-                drawableOwner.IsRenderHierarchySuppressed) {
-                return false;
+            if (camera is CameraComponent cameraComponent) {
+                if (!cameraComponent.IncludesSceneEntity(drawableOwner)) { return false; }
+                if (cameraComponent.FilterEditorHiddenEntities && drawableOwner.IsRenderHierarchySuppressed) { return false; }
             }
 
             if ((drawableOwner.LayerMask & camera.LayerMask) == 0) {
@@ -633,6 +659,9 @@ namespace helengine {
 
                 for (int i = 0; i < Updateables.Count; i++) {
                     IUpdateable item = Updateables[i];
+                    if (item == null) {
+                        continue;
+                    }
                     if (item is Component component && component.Parent != null
                         && !ComponentExecutionPolicy.ShouldRunComponentLifecycle(component, component.Parent)) {
                         continue;
@@ -653,7 +682,7 @@ namespace helengine {
                         ulong cpuProfileEnd = cpuProfileSink.ReadMicroseconds();
                         if (cpuProfileEnd < cpuProfileStart) {
                             cpuProfileSink.ClockFault();
-                        } else {
+                        } else if (Updateables[i] != null) {
                             cpuProfileSink.RecordUpdateable(item, i, LastUpdateableDiagnosticTypeHash,
                                 LastUpdateableDiagnosticOwnerSceneEntityId, cpuProfileEnd - cpuProfileStart);
                         }
@@ -667,6 +696,7 @@ namespace helengine {
                 }
             } finally {
                 UpdateLoopActive = false;
+                CompactUpdateables();
             }
 
             ApplyPendingUpdateOperations();
@@ -703,6 +733,47 @@ namespace helengine {
         }
 
         /// <summary>
+        /// Clears borrowed references before a detached component may be deleted, without shifting the active iteration.
+        /// Pending registrations are canceled as well so the boundary cannot read a deleted object's update order.
+        /// </summary>
+        /// <param name="entity">Live updateable being unregistered before its owner releases it.</param>
+        void InvalidateUpdateable(IUpdateable entity) {
+            for (int i = 0; i < Updateables.Count; i++) {
+                if (ReferenceEquals(Updateables[i], entity)) {
+                    Updateables[i] = null;
+                    HasRemovedUpdateables = true;
+                }
+            }
+            for (int i = 0; i < PendingUpdateOperations.Count; i++) {
+                if (ReferenceEquals(PendingUpdateOperations[i].Entity, entity)) {
+                    PendingUpdateOperations[i] = new PendingUpdateOperation(null, false);
+                }
+            }
+        }
+
+        /// <summary>
+        /// Removes empty slots after iteration ends, preserving the order of surviving updateables even on a failed update.
+        /// </summary>
+        void CompactUpdateables() {
+            if (!HasRemovedUpdateables) {
+                return;
+            }
+            int destination = 0;
+            for (int source = 0; source < Updateables.Count; source++) {
+                if (Updateables[source] != null) {
+                    if (destination != source) {
+                        Updateables[destination] = Updateables[source];
+                    }
+                    destination++;
+                }
+            }
+            while (Updateables.Count > destination) {
+                Updateables.RemoveAt(Updateables.Count - 1);
+            }
+            HasRemovedUpdateables = false;
+        }
+
+        /// <summary>
         /// Queues a pending update operation when modifications occur during the update loop.
         /// </summary>
         /// <param name="entity">Updateable to modify.</param>
@@ -721,6 +792,9 @@ namespace helengine {
 
             for (int i = 0; i < PendingUpdateOperations.Count; i++) {
                 PendingUpdateOperation op = PendingUpdateOperations[i];
+                if (op.Entity == null) {
+                    continue;
+                }
                 if (op.IsAdd) {
                     AddUpdateableToList(op.Entity);
                 } else {

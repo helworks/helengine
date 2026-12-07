@@ -58,9 +58,9 @@ namespace helengine {
         /// <summary>
         /// Registers any generated cooked-scene runtime component deserializers that are supplied by native build generation.
         /// </summary>
-        /// <param name="registry">Registry that should receive generated runtime deserializers.</param>
+        /// <param name="registry">Caller-owned registry borrowed synchronously while generated deserializers are installed; native registration does not retain it.</param>
         [NativeFreeFunction("RegisterGeneratedRuntimeComponentDeserializers", "GeneratedRuntimeComponentDeserializerRegistration.hpp")]
-        static void RegisterGeneratedRuntimeComponentDeserializers(RuntimeComponentRegistry registry) {
+        static void RegisterGeneratedRuntimeComponentDeserializers([NativeNoEscape] RuntimeComponentRegistry registry) {
         }
 
         /// <summary>

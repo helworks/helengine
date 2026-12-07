@@ -75,6 +75,17 @@ namespace helengine {
         /// <summary>Owns this session's active platform configuration independently from project-authored presets.</summary>
         [NativeOwnedMember] PlatformSettingsService PlatformSettingsValue;
 
+        /// <summary>Owns the portable user-file facade while borrowing its host backend.</summary>
+        [NativeOwnedMember] UserFileService UserFilesValue;
+        /// <summary>Owns the asynchronous profiling lease and actual native capture acknowledgement.</summary>
+        [NativeOwnedMember] RuntimeProfilingSession ProfilingSessionValue;
+        /// <summary>Owns the optional transactional document service while borrowing its host backend.</summary>
+        [NativeOwnedMember] UserFileWriteService UserFileWritesValue;
+        /// <summary>Owns optional painting service registration while the host retains factory and device resources.</summary>
+        [NativeOwnedMember] PaintSurfaceService PaintingValue;
+        /// <summary>Owns the portable facade while borrowing the host image decoder.</summary>
+        [NativeOwnedMember] ImageDecodeService ImagesValue;
+
         /// <summary>
         /// Initializes a new core instance with default initialization options.
         /// </summary>
@@ -135,6 +146,27 @@ namespace helengine {
         /// <summary>Gets the API for listing presets and explicitly applying runtime settings for this core's platform.</summary>
         public PlatformSettingsService PlatformSettings => PlatformSettingsValue;
 
+        /// <summary>Gets read-only asynchronous user document access; unsupported hosts explicitly report unavailable.</summary>
+        [NativeBorrowedReturn]
+        public UserFileService UserFiles => UserFilesValue;
+        /// <summary>Gets the generic host profiling session; recording requires both a live heartbeat and native collector acknowledgement.</summary>
+        [NativeBorrowedReturn]
+        public RuntimeProfilingSession ProfilingSession => ProfilingSessionValue;
+        /// <summary>Gets optional transactional user document writing; unsupported hosts explicitly report unavailable.</summary>
+        [NativeBorrowedReturn]
+        public UserFileWriteService UserFileWrites => UserFileWritesValue;
+        /// <summary>Gets the optional same-device painting resource service used by portable painting sessions.</summary>
+        [NativeBorrowedReturn]
+        public PaintSurfaceService Painting => PaintingValue;
+        /// <summary>Gets bounded asynchronous runtime image decoding independently from packaged assets and files.</summary>
+        public ImageDecodeService Images => ImagesValue;
+        /// <summary>Gets the optional borrowed native keyboard/input backend; unsupported hosts retain legacy input.</summary>
+        [NativeBorrowedReturn]
+        public ITextEntryBackend TextEntry => InitializationOptions.TextEntryBackend;
+        /// <summary>Gets optional borrowed native UI environment facts refreshed by the host before each update.</summary>
+        [NativeBorrowedReturn]
+        public IUiEnvironmentBackend UiEnvironment => InitializationOptions.UiEnvironmentBackend;
+
         /// <summary>
         /// Gets the optional CPU profiling sink used by Core and its object manager.
         /// </summary>
@@ -172,6 +204,11 @@ namespace helengine {
         /// Gets the shared runtime audio manager when one backend has been configured by the active host.
         /// </summary>
         public AudioManager AudioManager { get; private set; }
+
+        /// <summary>
+        /// Gets the message channel to the program hosting the engine, or null on platforms without such a host.
+        /// </summary>
+        public HostMessageManager HostMessages { get; private set; }
 
         /// <summary>
         /// Gets the host-owned authored entity factory exposed to scene-authoring consumers.
@@ -413,6 +450,7 @@ namespace helengine {
         /// Gets an immutable snapshot of the core-owned profiler counters for the current host frame.
         /// </summary>
 #if !HELENGINE_CODEGEN_FEATURE_DISABLED_RUNTIME_PROFILER
+        [NativeOwnedReturn]
         public RuntimeProfilerMetricsSnapshot RuntimeProfilerMetrics => RuntimeProfilerMetricsValue.GetSnapshot();
 #endif
 
@@ -628,6 +666,16 @@ namespace helengine {
             options.Normalize();
             InitializationOptions = options;
             PerformanceOverlay = options.PerformanceOverlay;
+            NativeOwnership.DisposeAndRelease(ref ProfilingSessionValue);
+            NativeOwnership.Release(ref UserFilesValue);
+            UserFilesValue = new UserFileService(options.UserFileBackend);
+            ProfilingSessionValue = new RuntimeProfilingSession(UserFilesValue);
+            NativeOwnership.Release(ref UserFileWritesValue);
+            UserFileWritesValue = new UserFileWriteService(options.UserFileWriteBackend);
+            NativeOwnership.Release(ref PaintingValue);
+            PaintingValue = new PaintSurfaceService(options.PaintSurfaceFactory);
+            NativeOwnership.Release(ref ImagesValue);
+            ImagesValue = new ImageDecodeService(options.ImageDecodeBackend);
             PhysicsSchedulerValue = CreatePhysicsScheduler(options);
             StandardPlatformInput.Configure(options.StandardPlatformInputConfiguration);
 
@@ -711,6 +759,18 @@ namespace helengine {
             }
 
             AudioManager = new AudioManager(backend);
+        }
+
+        /// <summary>
+        /// Attaches the platform channel to the program hosting the engine, enabling <see cref="HostMessages"/>.
+        /// </summary>
+        /// <param name="backend">Platform-owned host message channel.</param>
+        public void SetHostMessageBackend(IHostMessageBackend backend) {
+            if (backend == null) {
+                throw new ArgumentNullException(nameof(backend));
+            }
+
+            HostMessages = new HostMessageManager(backend);
         }
 
         /// <summary>
@@ -904,6 +964,7 @@ namespace helengine {
         /// Releases managed resources for render managers.
         /// </summary>
         public void Dispose() {
+            if (TextEntry != null) { TextEntry.CancelActive(); }
             PointerInteractionSystem.Dispose();
             NativeOwnership.DisposeAndRelease(ref PlatformSettingsValue);
             if (SceneManager != null) {
@@ -918,6 +979,11 @@ namespace helengine {
                 RenderManager2D.Dispose();
             }
             NativeOwnership.DisposeAndRelease(ref PhysicsRuntimeRegistrationState);
+            NativeOwnership.DisposeAndRelease(ref ProfilingSessionValue);
+            NativeOwnership.Release(ref UserFilesValue);
+            NativeOwnership.Release(ref ImagesValue);
+            NativeOwnership.Release(ref UserFileWritesValue);
+            NativeOwnership.Release(ref PaintingValue);
             RuntimeDiagnosticsService = null;
         }
 
@@ -977,6 +1043,7 @@ namespace helengine {
         /// <param name="elapsedSeconds">Elapsed update time in seconds.</param>
         /// <param name="currentMeasuredUpdateSeconds">Current measured elapsed update time captured for this update.</param>
         void AdvanceUpdate(double elapsedSeconds, double currentMeasuredUpdateSeconds) {
+            if (ProfilingSessionValue != null) { ProfilingSessionValue.Advance(currentMeasuredUpdateSeconds); }
 #if !HELENGINE_CODEGEN_FEATURE_DISABLED_RUNTIME_PROFILER
             RuntimeProfilerMetricsValue.BeginFrame();
 #endif
@@ -1029,6 +1096,7 @@ namespace helengine {
                 RecordUpdateStage("AfterFpsRecordUpdateFrame");
             }
 
+            HostMessages?.Dispatch();
             RuntimeExecutionPhaseProbe.SetCurrentPhaseId(RuntimeExecutionPhaseProbe.BeforeObjectManagerUpdatePhaseId);
             if (shouldRecordUpdateStages) {
                 RecordUpdateStage("BeforeObjectManagerUpdate");
