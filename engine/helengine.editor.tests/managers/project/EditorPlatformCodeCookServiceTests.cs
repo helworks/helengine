@@ -72,6 +72,7 @@ public sealed class EditorPlatformCodeCookServiceTests : IDisposable {
         Assert.Contains("Reference Include=\"helengine.nativeownership\"", generatedProjectContents, StringComparison.Ordinal);
         Assert.Contains("Reference Include=\"helengine.physics\"", generatedProjectContents, StringComparison.Ordinal);
         Assert.Contains("Reference Include=\"helengine.managed\"", generatedProjectContents, StringComparison.Ordinal);
+        Assert.Contains("Reference Include=\"helengine.vfx\"", generatedProjectContents, StringComparison.Ordinal);
         Assert.Contains(typeof(IScriptTypeResolver).Assembly.Location, generatedProjectContents, StringComparison.Ordinal);
         Assert.Contains("<Compile Remove=", generatedProjectContents, StringComparison.Ordinal);
         Assert.Contains("*.tests", generatedProjectContents, StringComparison.Ordinal);

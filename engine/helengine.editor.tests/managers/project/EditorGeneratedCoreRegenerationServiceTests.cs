@@ -758,7 +758,7 @@ public sealed class EditorGeneratedCoreRegenerationServiceTests : IDisposable {
         Directory.CreateDirectory(
             Path.GetDirectoryName(externalProjectPath)
             ?? throw new InvalidOperationException("Unable to resolve the external generated-core project directory."));
-        File.WriteAllText(externalProjectPath, "<Project />");
+        File.WriteAllText(externalProjectPath, "<Project><Target Name=\"Restore\" /></Project>");
         EditorGeneratedCoreRegenerationService service = new();
 
         service.Regenerate(

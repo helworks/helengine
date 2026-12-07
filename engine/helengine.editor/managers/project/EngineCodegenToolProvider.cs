@@ -1,6 +1,6 @@
 namespace helengine.editor {
     /// <summary>
-    /// Resolves the codegen executable produced by the engine build: the published copy beside the editor first, then an on-demand build keyed by the submodule commit.
+    /// Resolves the codegen executable produced by the engine build: the published copy beside the editor first, then an on-demand build validated against current source contents inside its submodule commit directory.
     /// </summary>
     public sealed class EngineCodegenToolProvider : IEngineCodegenToolProvider {
         /// <summary>
@@ -27,6 +27,11 @@ namespace helengine.editor {
         /// Default on-demand cache folder under the temp directory, shared with other isolated build state.
         /// </summary>
         const string IsolationFolderName = "helengine-builds";
+
+        /// <summary>
+        /// Records the source contents of the last successful on-demand publication.
+        /// </summary>
+        const string SourceFingerprintFileName = "source-fingerprint.sha256";
 
         readonly string EditorBaseDirectoryPath;
         readonly Func<string> ResolveSubmoduleRootPath;
@@ -112,10 +117,21 @@ namespace helengine.editor {
 
             string onDemandDirectoryPath = Path.Combine(OnDemandCacheRootPath, PublishedToolDirectoryName, commit.Trim());
             string onDemandToolPath = Path.Combine(onDemandDirectoryPath, ToolFileName);
-            if (File.Exists(onDemandToolPath)) {
+            string sourceFingerprintPath = Path.Combine(onDemandDirectoryPath, SourceFingerprintFileName);
+            string sourceFingerprint = Publisher.ReadSourceFingerprint(submoduleRootPath);
+            if (string.IsNullOrWhiteSpace(sourceFingerprint)) {
+                throw new InvalidOperationException($"The source fingerprint for the codegen submodule at '{submoduleRootPath}' was empty.");
+            }
+            if (File.Exists(onDemandToolPath) &&
+                File.Exists(sourceFingerprintPath) &&
+                string.Equals(File.ReadAllText(sourceFingerprintPath), sourceFingerprint, StringComparison.Ordinal)) {
                 return onDemandToolPath;
             }
 
+            // A failed publish may overwrite part of the old tool, so invalidate its success stamp before starting.
+            if (File.Exists(sourceFingerprintPath)) {
+                File.Delete(sourceFingerprintPath);
+            }
             try {
                 Publisher.Publish(codegenProjectPath, onDemandDirectoryPath);
             } catch (Exception ex) {
@@ -127,6 +143,7 @@ namespace helengine.editor {
                     $"Publishing the engine codegen tool from '{codegenProjectPath}' did not produce '{onDemandToolPath}'.");
             }
 
+            File.WriteAllText(sourceFingerprintPath, sourceFingerprint);
             return onDemandToolPath;
         }
 

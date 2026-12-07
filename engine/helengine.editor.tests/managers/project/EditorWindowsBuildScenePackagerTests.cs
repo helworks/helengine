@@ -18,6 +18,49 @@ namespace helengine.editor.tests {
     /// Verifies Windows scene packaging collects referenced shader ids from packaged material assets.
     /// </summary>
     public class EditorPlatformBuildScenePackagerTests : IDisposable {
+        /// <summary>Packages an actual effect definition, reports its real HLSL programs and preserves source bytes under either selected numeric policy.</summary>
+        [Theory]
+        [InlineData(32)]
+        [InlineData(64)]
+        public void Package_EffectAsset_ReportsShaderClosureAndRewritesCookedPaths(int bits) {
+            const string effectPath = "effects/Tint.heffect";
+            const string shaderPath = "shaders/effects/Tint.hlsl";
+            const string sceneId = "Scenes/Effect.helen";
+            string fullEffectPath = Path.Combine(ProjectRootPath, "assets", effectPath);
+            string fullShaderPath = Path.Combine(ProjectRootPath, "assets", shaderPath);
+            Directory.CreateDirectory(Path.GetDirectoryName(fullEffectPath));
+            Directory.CreateDirectory(Path.GetDirectoryName(fullShaderPath));
+            File.WriteAllText(fullShaderPath, "float4 FullscreenVS(uint id : SV_VertexID) : SV_Position { return float4(0,0,0,1); } float4 TintPS() : SV_Target { return 1; }");
+            using EffectAsset effect = new() {
+                Id = effectPath, EffectId = "tint", Inputs = [new EffectInputAsset("Source", false)],
+                Passes = [new EffectPassAsset { ShaderPath = shaderPath, PixelEntryPoint = "TintPS", Reads = ["Source"], Writes = EffectAsset.OutputTargetName }]
+            };
+            using (FileStream output = File.Create(fullEffectPath)) { AssetSerializer.Serialize(output, effect); }
+            byte[] authored = File.ReadAllBytes(fullEffectPath);
+            WriteSceneAsset(sceneId, new SceneAsset {
+                Id = sceneId, AssetReferences = [CreateFileTextureReference(effectPath)],
+                RootEntities = [new SceneEntityAsset { Id = 1, Name = "EffectRoot", LocalScale = float3.One, LocalOrientation = float4.Identity }]
+            });
+            using EditorPlatformBuildScenePackager packager = new(ProjectRootPath, [], "macos", BuiltInShaderAssetLibrary) { NumericPolicy = new(bits, bits) };
+            EditorPlatformBuildScenePackagerResult result = packager.Package([sceneId], BuildRootPath);
+            PlatformShaderDependency dependency = Assert.Single(result.ReferencedShaderDependencies);
+            Assert.Equal("shaders.effects.Tint", dependency.ShaderAssetId);
+            Assert.Equal("FullscreenVS", dependency.VertexProgramName);
+            Assert.Equal("TintPS", dependency.PixelProgramName);
+            Assert.Equal("default", dependency.VariantName);
+            string packagedPath = Path.Combine(BuildRootPath, effectPath);
+            using (FileStream input = File.OpenRead(packagedPath)) {
+                using EffectAsset cooked = Assert.IsType<EffectAsset>(AssetSerializer.Deserialize(input));
+                Assert.Equal(ShaderRuntimeMaterialLoader.ResolveShaderPackagePath("shaders.effects.Tint", ShaderCompileTarget.Metal), Assert.Single(cooked.Passes).ShaderPath);
+            }
+            using (FileStream input = File.OpenRead(packagedPath)) {
+                EngineBinaryHeader header = EngineBinaryHeaderSerializer.Read(input);
+                using EngineBinaryReader reader = EngineBinaryReader.Create(input, header.Endianness);
+                Assert.Equal(bits, RealBinaryCodec.ReadPolicy(reader).StorageBits);
+            }
+            Assert.Equal(authored, File.ReadAllBytes(fullEffectPath));
+        }
+
         /// <summary>The real packager uses one numeric policy for layout and all emitted payloads without rewriting authored input.</summary>
         [Theory]
         [InlineData(32)]
@@ -624,6 +667,143 @@ namespace helengine.editor.tests {
             Assert.Contains("obsolete", exception.ToString(), StringComparison.OrdinalIgnoreCase);
             Assert.Contains("Regenerate", exception.ToString(), StringComparison.OrdinalIgnoreCase);
             Assert.Equal(originalOverrideData, File.ReadAllBytes(overridePath));
+        }
+
+        /// <summary>Actual binary clock declarations select identical tuples through component and explicit scene-table material cooking.</summary>
+        /// <param name="fileName">Read-only binary declaration captured from the real authored project.</param>
+        /// <param name="pixelProgram">Actual geometry or pearl geometry pixel program selected by that declaration.</param>
+        [Theory]
+        [InlineData("clock-geometry-4x.helmat", "GeometryPS")]
+        [InlineData("clock-pearl-geometry-4x.helmat", "PearlGeometryPS")]
+        public void Package_ActualClockDeclaration_PreservesBothMaterialEntryPoints(string fileName, string pixelProgram) {
+            string fixture = Path.Combine(TestSourceRepositoryLocator.ResolveHelEngineRootPath(), "engine", "helengine.editor.tests", "fixtures", "materials", fileName);
+            byte[] authored = File.ReadAllBytes(fixture);
+            const string sceneId = "Scenes/ActualDeclaredMaterial.helen";
+            string relative = "materials/clock-fx/" + fileName;
+            string materialPath = Path.Combine(ProjectRootPath, "assets", relative);
+            Directory.CreateDirectory(Path.GetDirectoryName(materialPath));
+            File.WriteAllBytes(materialPath, authored);
+            MaterialAssetSettingsService settings = new(ProjectRootPath);
+            MaterialAssetProcessorSettings fields = settings.LoadPlatformSettingsFromBytes(authored, null, "macos");
+            Assert.Equal("standard-shader", fields.SchemaId);
+            Assert.Equal("true", fields.FieldValues["use-custom-shader"]);
+            Assert.False(fields.FieldValues.ContainsKey("variant"));
+            ShaderMaterialAsset loaded = settings.LoadMaterialAsset(materialPath, "macos");
+            Assert.Equal("shaders.clock.ClockGeometry4x", loaded.ShaderAssetId);
+            Assert.Equal("GeometryVS", loaded.VertexProgram);
+            Assert.Equal(pixelProgram, loaded.PixelProgram);
+            Assert.Equal("default", loaded.Variant);
+            Console.WriteLine("Loaded editor " + typeof(MaterialAssetSettingsService).Assembly.Location
+                + "; MVID=" + typeof(MaterialAssetSettingsService).Assembly.ManifestModule.ModuleVersionId
+                + "; actual declaration SHA256=" + Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(authored)));
+            PlatformDefinition template = CreateWindowsMaterialBuilderDefinition(cookedMaterialResolution: true);
+            PlatformDefinition definition = new("macos", "macOS", [], [], [], template.MaterialSchemas, [], [], [], [],
+                runtimeGenerationContract: template.RuntimeGenerationContract);
+            List<string> tuples = new();
+            foreach (bool tableOnly in new[] { false, true }) {
+                if (tableOnly) {
+                    WriteSceneAsset(sceneId, new SceneAsset {
+                        Id = sceneId, AssetReferences = [CreateFileTextureReference(relative)],
+                        RootEntities = [new SceneEntityAsset { Id = 1, Name = "ExplicitMaterial", LocalScale = float3.One, LocalOrientation = float4.Identity }]
+                    });
+                } else {
+                    WriteSceneAsset(sceneId, relative);
+                }
+                RecordingMaterialBuilder builder = new(definition, request => new PlatformMaterialCookResult(
+                    helengine.files.AssetSerializer.SerializeToBytes(new ShaderMaterialAsset {
+                        Id = request.MaterialAssetId, ShaderAssetId = request.FieldValues["shader-asset-id"],
+                        VertexProgram = request.FieldValues["vertex-program"], PixelProgram = request.FieldValues["pixel-program"],
+                        Variant = request.FieldValues["variant"]
+                    }, request.NumericPolicy),
+                    [new PlatformShaderDependency(request.FieldValues["shader-asset-id"], request.FieldValues["vertex-program"],
+                        request.FieldValues["pixel-program"], request.FieldValues["variant"])]));
+                using EditorPlatformBuildScenePackager packager = new(ProjectRootPath, [], definition, CreatePackagedFontAsset(),
+                    builder, "debug", "metal", BuiltInShaderAssetLibrary) { NumericPolicy = new(32, 32) };
+                EditorPlatformBuildScenePackagerResult result = packager.Package([sceneId], BuildRootPath);
+                using FileStream stream = File.OpenRead(Path.Combine(BuildRootPath, "cooked", relative));
+                ShaderMaterialAsset cooked = Assert.IsType<ShaderMaterialAsset>(AssetSerializer.Deserialize(stream));
+                Assert.Equal(loaded.ShaderAssetId, cooked.ShaderAssetId);
+                Assert.Equal(loaded.VertexProgram, cooked.VertexProgram);
+                Assert.Equal(loaded.PixelProgram, cooked.PixelProgram);
+                Assert.Equal(loaded.Variant, cooked.Variant);
+                PlatformShaderDependency dependency = Assert.Single(result.ReferencedShaderDependencies);
+                Assert.Equal(cooked.ShaderAssetId, dependency.ShaderAssetId);
+                Assert.Equal(cooked.VertexProgram, dependency.VertexProgramName);
+                Assert.Equal(cooked.PixelProgram, dependency.PixelProgramName);
+                Assert.Equal(cooked.Variant, dependency.VariantName);
+                tuples.Add(cooked.ShaderAssetId + "|" + cooked.VertexProgram + "|" + cooked.PixelProgram + "|" + cooked.Variant);
+                Assert.Equal(authored, File.ReadAllBytes(materialPath));
+            }
+            Assert.Single(tuples.Distinct(StringComparer.Ordinal));
+            Assert.Equal(authored, File.ReadAllBytes(fixture));
+        }
+
+        /// <summary>Normal mesh packaging preserves an authored custom shader tuple through real cooked material serialization and dependency reporting.</summary>
+        /// <param name="variant">Actual custom shader variant selected by the material.</param>
+        /// <param name="explicitVariant">Whether the optional variant selector was explicitly authored.</param>
+        /// <param name="custom">Whether authored custom programs or the ordinary standard shader should be selected.</param>
+        /// <param name="tableOnly">Uses an explicit scene dependency without a component material reference.</param>
+        [Theory]
+        [InlineData("default", true, true, false)]
+        [InlineData("default", true, true, true)]
+        [InlineData("pearl-surface", true, true, false)]
+        [InlineData("pearl-surface", true, true, true)]
+        [InlineData("default", false, true, false)]
+        [InlineData("default", false, true, true)]
+        [InlineData("default", true, false, false)]
+        [InlineData("default", true, false, true)]
+        public void Package_CustomShaderMesh_PreservesCookedProgramAndVariant(string variant, bool explicitVariant, bool custom, bool tableOnly) {
+            const string sceneId = "Scenes/CustomGeometry.helen";
+            const string materialPath = "materials/custom-geometry.helmat";
+            const string shader = "CustomGeometryShader";
+            MaterialAssetImportSettings settings = CreateMaterialSettings(materialPath, shader, "", "", "", "standard-shader", custom, "#FFFFFFFF");
+            MaterialAssetProcessorSettings platform = settings.Processor.Platforms["windows"];
+            platform.FieldValues["vertex-program"] = "GeometryVS";
+            platform.FieldValues["pixel-program"] = "PearlGeometryPS";
+            if (explicitVariant) platform.FieldValues["variant"] = variant;
+            else platform.FieldValues.Remove("variant");
+            string fullMaterialPath = Path.Combine(ProjectRootPath, "assets", materialPath);
+            Directory.CreateDirectory(Path.GetDirectoryName(fullMaterialPath));
+            new MaterialAssetSettingsService(ProjectRootPath).Save(fullMaterialPath, settings);
+            byte[] authored = File.ReadAllBytes(fullMaterialPath);
+            if (tableOnly) {
+                WriteSceneAsset(sceneId, new SceneAsset {
+                    Id = sceneId, AssetReferences = [CreateFileTextureReference(materialPath)],
+                    RootEntities = [new SceneEntityAsset { Id = 1, Name = "ExplicitMaterial", LocalScale = float3.One, LocalOrientation = float4.Identity }]
+                });
+            } else {
+                WriteSceneAsset(sceneId, materialPath);
+            }
+            string expectedShader = custom ? shader : "ForwardStandardShader";
+            string expectedVertex = custom ? "GeometryVS" : "ForwardStandardShader.vs";
+            string expectedPixel = custom ? "PearlGeometryPS" : "ForwardStandardShader.ps";
+            PlatformDefinition definition = CreateWindowsMaterialBuilderDefinition(cookedMaterialResolution: true);
+            RecordingMaterialBuilder builder = new(definition, request =>
+                new PlatformMaterialCookResult(
+                    helengine.files.AssetSerializer.SerializeToBytes(new ShaderMaterialAsset {
+                        Id = request.MaterialAssetId,
+                        ShaderAssetId = (custom ? request.FieldValues["shader-asset-id"] : expectedShader),
+                        VertexProgram = (custom ? request.FieldValues["vertex-program"] : expectedVertex),
+                        PixelProgram = (custom ? request.FieldValues["pixel-program"] : expectedPixel),
+                        Variant = request.FieldValues["variant"]
+                    }, request.NumericPolicy),
+                    [new PlatformShaderDependency((custom ? request.FieldValues["shader-asset-id"] : expectedShader), (custom ? request.FieldValues["vertex-program"] : expectedVertex),
+                        (custom ? request.FieldValues["pixel-program"] : expectedPixel), request.FieldValues["variant"])]));
+            using EditorPlatformBuildScenePackager packager = new(ProjectRootPath, [], definition,
+                CreatePackagedFontAsset(), builder, "debug", "directx11", BuiltInShaderAssetLibrary);
+            EditorPlatformBuildScenePackagerResult result = packager.Package([sceneId], BuildRootPath);
+            using FileStream stream = File.OpenRead(Path.Combine(BuildRootPath, "cooked", "materials", "custom-geometry.helmat"));
+            ShaderMaterialAsset cooked = Assert.IsType<ShaderMaterialAsset>(AssetSerializer.Deserialize(stream));
+            Assert.Equal(expectedShader, cooked.ShaderAssetId);
+            Assert.Equal(expectedVertex, cooked.VertexProgram);
+            Assert.Equal(expectedPixel, cooked.PixelProgram);
+            Assert.Equal(variant, cooked.Variant);
+            PlatformShaderDependency dependency = Assert.Single(result.ReferencedShaderDependencies);
+            Assert.Equal(expectedShader, dependency.ShaderAssetId);
+            Assert.Equal(expectedVertex, dependency.VertexProgramName);
+            Assert.Equal(expectedPixel, dependency.PixelProgramName);
+            Assert.Equal(variant, dependency.VariantName);
+            Assert.Equal(authored, File.ReadAllBytes(fullMaterialPath));
         }
 
         /// <summary>

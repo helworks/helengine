@@ -340,6 +340,7 @@ namespace helengine.editor {
                 }
 
                 string projectOutputRoot = Path.Combine(externalProjectsOutputRoot, index.ToString("D2"));
+                RestoreRuntimeProject(projectPath, regenerationLogPath, cancellationToken);
                 RegenerateProject(
                     fileName,
                     projectPath,
@@ -590,6 +591,23 @@ namespace helengine.editor {
         }
 
         /// <summary>
+        /// Refreshes one external runtime project's conditional reference graph before Roslyn opens it, replacing managed tooling restore metadata in the same output.
+        /// </summary>
+        /// <param name="projectPath">Absolute existing managed project selected by the platform's generated-core project list.</param>
+        /// <param name="regenerationLogPath">Existing build log receiving the actual restore command and SDK diagnostics.</param>
+        /// <param name="cancellationToken">Cancellation that stops the owned SDK child before conversion continues.</param>
+        static void RestoreRuntimeProject(string projectPath, string regenerationLogPath, CancellationToken cancellationToken) {
+            if (!Path.IsPathFullyQualified(projectPath)) {
+                throw new ArgumentException("Native runtime restore requires an absolute managed project path.", nameof(projectPath));
+            }
+            string directory = Path.GetDirectoryName(projectPath)
+                ?? throw new InvalidOperationException("Native runtime restore requires the managed project's directory.");
+            List<string> arguments = ["restore", projectPath, "--force-evaluate", "-p:HelEngineNativeRuntime=true", "--verbosity", "quiet"];
+            AppendRegenerationLog(regenerationLogPath, "runtime-restore dotnet " + string.Join(" ", arguments.Select(QuoteArgument)));
+            RunProcess("dotnet", arguments, directory, projectPath, regenerationLogPath, cancellationToken);
+        }
+
+        /// <summary>
         /// Runs one process and throws when it fails.
         /// </summary>
         /// <param name="fileName">Executable path.</param>
@@ -614,6 +632,8 @@ namespace helengine.editor {
                 UseShellExecute = false,
                 CreateNoWindow = true
             };
+            // Generated players consume runtime sources from each existing project; tooling-only references remain managed.
+            startInfo.Environment["HelEngineNativeRuntime"] = "true";
             for (int index = 0; index < arguments.Count; index++) {
                 startInfo.ArgumentList.Add(arguments[index]);
             }

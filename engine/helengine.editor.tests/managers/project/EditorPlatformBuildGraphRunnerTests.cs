@@ -148,10 +148,15 @@ public class EditorPlatformBuildGraphRunnerTests : IDisposable {
     /// <summary>
     /// Verifies the build request uses the per-execution generated core root and resolved storage profile instead of descriptor defaults.
     /// </summary>
-    [Fact]
-    public void BuildRequest_uses_workspace_generated_core_root_and_resolved_storage_profile() {
-        string rootPath = Path.Combine(Path.GetTempPath(), "helengine-build-graph-runner-tests", Guid.NewGuid().ToString("N"));
-        string stagingRootPath = Path.Combine(rootPath, "cooked");
+    /// <param name="scope">Exercises both normal full and AssetsOnly request construction.</param>
+    [Theory]
+    [InlineData(PlatformBuildExecutionScope.Full)]
+    [InlineData(PlatformBuildExecutionScope.AssetsOnly)]
+    public void BuildRequest_uses_workspace_generated_core_root_and_resolved_storage_profile(PlatformBuildExecutionScope scope) {
+        string rootPath = OperatingSystem.IsMacOS() ? "/tmp/helengine/gevo/macos/tests/graph-request-staging"
+            : Path.Combine(AppContext.BaseDirectory, "tests", "graph-request-staging");
+        if (Directory.Exists(rootPath)) Directory.Delete(rootPath, true);
+        string stagingRootPath = Path.Combine(rootPath, "package");
         string builderWorkingRootPath = Path.Combine(rootPath, "builder");
         string outputRootPath = Path.Combine(rootPath, "output");
         string generatedCoreRootPath = Path.Combine(rootPath, "generated-core");
@@ -159,7 +164,12 @@ public class EditorPlatformBuildGraphRunnerTests : IDisposable {
         Directory.CreateDirectory(builderWorkingRootPath);
         Directory.CreateDirectory(outputRootPath);
         Directory.CreateDirectory(generatedCoreRootPath);
-        File.WriteAllText(Path.Combine(stagingRootPath, "dummy.txt"), "payload");
+        Directory.CreateDirectory(Path.Combine(stagingRootPath, "cooked"));
+        Directory.CreateDirectory(Path.Combine(stagingRootPath, "effects", "clock"));
+        Directory.CreateDirectory(Path.Combine(stagingRootPath, "code"));
+        File.WriteAllText(Path.Combine(stagingRootPath, "cooked", "dummy.txt"), "payload");
+        File.WriteAllText(Path.Combine(stagingRootPath, "effects", "clock", "clock-composite-4x.heffect"), "cooked-effect");
+        File.WriteAllText(Path.Combine(stagingRootPath, "code", "generated.cpp"), "not-a-runtime-payload");
 
         try {
             EditorPlatformBuildGraphRunner runner = new(
@@ -209,7 +219,7 @@ public class EditorPlatformBuildGraphRunnerTests : IDisposable {
                         [])
                 ],
                 Array.Empty<PlatformBuildAsset>(),
-                Array.Empty<PlatformBuildArtifact>(),
+                [new PlatformBuildArtifact("effects/clock/clock-composite-4x.heffect", "effect:clock", "hash", "effect", "shared")],
                 Array.Empty<PlatformBuildCodeModule>(),
                 Array.Empty<PlatformArtifactPlacement>(),
                 new PlatformContainerWritePlan(string.Empty, Array.Empty<PlatformContainerArtifact>()),
@@ -217,7 +227,7 @@ public class EditorPlatformBuildGraphRunnerTests : IDisposable {
                 PlatformBuildRuntimeFeatureManifest.Empty);
 
             MethodInfo buildRequestMethod = typeof(EditorPlatformBuildGraphRunner).GetMethod(
-                "BuildRequest",
+                "BuildScopedRequest",
                 BindingFlags.Instance | BindingFlags.NonPublic);
 
             Assert.NotNull(buildRequestMethod);
@@ -237,11 +247,16 @@ public class EditorPlatformBuildGraphRunnerTests : IDisposable {
                     generatedCoreRootPath,
                     "disc-layout",
                     Path.Combine(rootPath, "native-object-cache"),
+                    scope,
                     new helengine.baseplatform.Builders.PlatformCookContext(queueItem.PlatformId)
                 ]);
 
             Assert.Equal(generatedCoreRootPath, request.GeneratedCoreCppRootPath);
             Assert.Equal("disc-layout", request.SelectedStorageProfileId);
+            Assert.Equal(scope, request.ExecutionScope);
+            Assert.Single(request.Manifest.CookedArtifacts);
+            Assert.Contains(request.Manifest.Scenes[0].PayloadReferences, reference => reference.SourceIdentity == "effects/clock/clock-composite-4x.heffect");
+            Assert.DoesNotContain(request.Manifest.Scenes[0].PayloadReferences, reference => reference.SourceIdentity.StartsWith("code/", StringComparison.Ordinal));
         } finally {
             if (Directory.Exists(rootPath)) {
                 Directory.Delete(rootPath, true);
@@ -773,12 +788,49 @@ public class EditorPlatformBuildGraphRunnerTests : IDisposable {
         }
     }
 
+    /// <summary>The final package inventory retains explicitly declared effects and cooked files while excluding unlisted generated sources.</summary>
+    [Fact]
+    public void ResolveStagedRuntimeRelativePaths_includes_declared_effects_without_generated_sources() {
+        string root = OperatingSystem.IsMacOS() ? "/tmp/helengine/gevo/macos/tests/graph-runtime-inventory"
+            : Path.Combine(AppContext.BaseDirectory, "tests", "graph-runtime-inventory");
+        if (Directory.Exists(root)) Directory.Delete(root, true);
+        try {
+            foreach (string relative in new[] { "cooked/scenes/main.hasset", "effects/clock/clock-composite-4x.heffect", "code/generated.cpp", "unlisted.txt" }) {
+                string path = Path.Combine(root, relative);
+                Directory.CreateDirectory(Path.GetDirectoryName(path));
+                File.WriteAllText(path, "selected-runtime-file");
+            }
+            MethodInfo resolve = typeof(EditorPlatformBuildGraphRunner).GetMethod("ResolveStagedRuntimeRelativePaths", BindingFlags.Static | BindingFlags.NonPublic);
+            Assert.NotNull(resolve);
+            PlatformBuildArtifact[] declared = [new("effects/clock/clock-composite-4x.heffect", "effect:clock", "hash", "effect", "shared")];
+            string[] paths = (string[])resolve.Invoke(null, [root, declared]);
+            Assert.Equal(new[] { "cooked/scenes/main.hasset", "effects/clock/clock-composite-4x.heffect" }, paths);
+        } finally {
+            if (Directory.Exists(root)) Directory.Delete(root, true);
+        }
+    }
+
+    /// <summary>Required declared runtime artifacts cannot disappear from a builder request when staging omitted their files.</summary>
+    [Fact]
+    public void ResolveStagedCookedArtifacts_rejects_missing_required_runtime_artifact() {
+        MethodInfo resolve = typeof(EditorPlatformBuildGraphRunner).GetMethod("ResolveStagedCookedArtifacts", BindingFlags.Static | BindingFlags.NonPublic);
+        PlatformBuildArtifact[] artifacts = [new("effects/clock/clock-composite-4x.heffect", "effect:clock", "hash", "effect", "shared")];
+        TargetInvocationException missing = Assert.Throws<TargetInvocationException>(() =>
+            resolve.Invoke(null, [artifacts, new HashSet<string>(StringComparer.Ordinal)]));
+        Assert.IsType<FileNotFoundException>(missing.InnerException);
+    }
+
     /// <summary>
     /// Verifies the package phase preserves the `cooked/` runtime-relative prefix when mirroring cooked assets into the staged package root.
     /// </summary>
-    [Fact]
-    public void RunWriteContainers_stages_cooked_tree_beneath_package_root_cooked_directory() {
-        string rootPath = Path.Combine(Path.GetTempPath(), "helengine-build-graph-runner-tests", Guid.NewGuid().ToString("N"));
+    /// <param name="supportsSceneCodeModules">Exercises both the static and scene-module runtime layouts.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void RunWriteContainers_stages_cooked_tree_beneath_package_root_cooked_directory(bool supportsSceneCodeModules) {
+        string rootPath = OperatingSystem.IsMacOS() ? "/tmp/helengine/gevo/macos/tests/graph-runtime-artifacts"
+            : Path.Combine(AppContext.BaseDirectory, "tests", "graph-runtime-artifacts");
+        if (Directory.Exists(rootPath)) Directory.Delete(rootPath, true);
         string projectRootPath = Path.Combine(rootPath, "project");
         Directory.CreateDirectory(projectRootPath);
 
@@ -808,6 +860,9 @@ public class EditorPlatformBuildGraphRunnerTests : IDisposable {
                 ?? throw new InvalidOperationException("Cooked artifact directory path could not be resolved.");
             Directory.CreateDirectory(cookedArtifactDirectoryPath);
             File.WriteAllText(cookedArtifactPath, "payload");
+            string effectPath = Path.Combine(workspace.ExecutionRootPath, "effects", "clock", "clock-composite-4x.heffect");
+            Directory.CreateDirectory(Path.GetDirectoryName(effectPath));
+            File.WriteAllText(effectPath, "already-cooked-effect");
             PlatformBuildManifest manifest = new(
                 1,
                 "project",
@@ -819,7 +874,8 @@ public class EditorPlatformBuildGraphRunnerTests : IDisposable {
                 Array.Empty<PlatformBuildScene>(),
                 Array.Empty<PlatformBuildAsset>(),
                 [
-                    new PlatformBuildArtifact("cooked/engine/materials/standard.hasset", "engine:material:standard", "hash", "asset", "shared")
+                    new PlatformBuildArtifact("cooked/engine/materials/standard.hasset", "engine:material:standard", "hash", "asset", "shared"),
+                    new PlatformBuildArtifact("effects/clock/clock-composite-4x.heffect", "effect:clock", "hash", "effect", "shared")
                 ],
                 Array.Empty<PlatformBuildCodeModule>(),
                 Array.Empty<PlatformArtifactPlacement>(),
@@ -851,10 +907,42 @@ public class EditorPlatformBuildGraphRunnerTests : IDisposable {
                     manifest,
                     storageProfile,
                     mediaProfile,
-                    workspace
+                    workspace,
+                    supportsSceneCodeModules
                 ]);
 
             Assert.True(File.Exists(Path.Combine(workspace.PackageRootPath, "cooked", "engine", "materials", "standard.hasset")));
+            string stagedEffect = Path.Combine(workspace.PackageRootPath, "effects", "clock", "clock-composite-4x.heffect");
+            Assert.Equal("already-cooked-effect", File.ReadAllText(stagedEffect));
+            string outside = Path.Combine(rootPath, "outside");
+            string outsideEffect = Path.Combine(outside, "clock", "clock-composite-4x.heffect");
+            Directory.CreateDirectory(Path.GetDirectoryName(outsideEffect));
+            File.WriteAllText(outsideEffect, "outside-bytes-must-survive");
+            File.Delete(effectPath);
+            File.CreateSymbolicLink(effectPath, outsideEffect);
+            TargetInvocationException sourceLink = Assert.Throws<TargetInvocationException>(() =>
+                runWriteContainersMethod.Invoke(runner, [manifest, storageProfile, mediaProfile, workspace, supportsSceneCodeModules]));
+            Assert.IsType<InvalidOperationException>(sourceLink.InnerException);
+            Assert.Equal("outside-bytes-must-survive", File.ReadAllText(outsideEffect));
+            File.Delete(effectPath);
+            File.WriteAllText(effectPath, "already-cooked-effect");
+            string destinationEffects = Path.Combine(workspace.PackageRootPath, "effects");
+            Directory.Delete(destinationEffects, true);
+            Directory.CreateSymbolicLink(destinationEffects, outside);
+            TargetInvocationException destinationLink = Assert.Throws<TargetInvocationException>(() =>
+                runWriteContainersMethod.Invoke(runner, [manifest, storageProfile, mediaProfile, workspace, supportsSceneCodeModules]));
+            Assert.IsType<InvalidOperationException>(destinationLink.InnerException);
+            Assert.Equal("outside-bytes-must-survive", File.ReadAllText(outsideEffect));
+            Directory.Delete(destinationEffects);
+            File.Delete(effectPath);
+            TargetInvocationException missing = Assert.Throws<TargetInvocationException>(() =>
+                runWriteContainersMethod.Invoke(runner, [manifest, storageProfile, mediaProfile, workspace, supportsSceneCodeModules]));
+            Assert.IsType<FileNotFoundException>(missing.InnerException);
+            manifest.CookedArtifacts[1] = new PlatformBuildArtifact("../escape.heffect", "effect:unsafe", "hash", "effect", "shared");
+            TargetInvocationException traversal = Assert.Throws<TargetInvocationException>(() =>
+                runWriteContainersMethod.Invoke(runner, [manifest, storageProfile, mediaProfile, workspace, supportsSceneCodeModules]));
+            Assert.IsType<InvalidOperationException>(traversal.InnerException);
+
         } finally {
             if (Directory.Exists(rootPath)) {
                 Directory.Delete(rootPath, true);

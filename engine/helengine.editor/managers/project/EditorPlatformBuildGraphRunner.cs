@@ -3,6 +3,7 @@ using helengine.baseplatform.Builders;
 using helengine.baseplatform.Definitions;
 using helengine.baseplatform.Descriptors;
 using helengine.baseplatform.Manifest;
+using helengine.baseplatform.Paths;
 using helengine.baseplatform.Profiles;
 using helengine.baseplatform.Reporting;
 using helengine.baseplatform.Requests;
@@ -248,7 +249,7 @@ namespace helengine.editor {
                     EditorGeneratedCoreRegenerationService.UsesCompactNativeExceptionMessages(selectedBuildProfile, selectedCodegenProfile, effectiveCodegenOptionValues),
                     EditorGeneratedCoreRegenerationService.UsesNativeExceptions(selectedBuildProfile, selectedCodegenProfile, effectiveCodegenOptionValues));
             }
-            if (sceneCodeModules) CodeCookService.WriteCombinedFeatureManifest(CodegenToolProvider.Resolve(), workspace.GeneratedCoreRootPath);
+            CodeCookService.WriteCombinedFeatureManifest(CodegenToolProvider.Resolve(), workspace.GeneratedCoreRootPath);
             EditorGeneratedCoreRegenerationService.WriteGeneratedCoreTranslationUnit(workspace.GeneratedCoreRootPath);
             cookedManifest = ReplaceCodeModules(cookedManifest, codeModules);
             cookedManifest = ApplyRuntimeFeatureManifest(cookedManifest);
@@ -358,7 +359,6 @@ namespace helengine.editor {
             WritePhaseMarker(workspace, "variants-resolved");
             cookedManifest = RunLayoutMedia(cookedManifest, selectedStorageProfile, selectedMediaProfile, workspace);
             WritePhaseMarker(workspace, "media-laid-out");
-            // Play compiles no code modules, so there are no scene-module runtime artifacts to copy (supportsSceneCodeModules: false).
             cookedManifest.PlatformSettingsConfiguration = runtimeSettings;
             PlatformSettingsState initialSettings = runtimeSettings.GetPreset(runtimeSettings.InitialPresetId).Values;
             cookedManifest.ShadowsEnabled = !initialSettings.Contains(CommonPlatformRuntimeSettings.ShadowsEnabled)
@@ -873,7 +873,8 @@ namespace helengine.editor {
                 selectedCodegenOptionValues,
                 workspace.CodeRootPath,
                 queueItem.SelectedEnvironmentId,
-                builderDefinition.RuntimeGenerationContract.PortableInputPreprocessorSymbols);
+                builderDefinition.RuntimeGenerationContract.PortableInputPreprocessorSymbols,
+                PlatformDescriptor.GeneratedCoreProjectPaths);
         }
 
         /// <summary>
@@ -1043,7 +1044,7 @@ namespace helengine.editor {
         /// <param name="generatedModuleRootPath">Generated runtime module output root produced by the authored-code phase.</param>
         /// <param name="generatedCoreRootPath">Shared generated-core root consumed by the native player build.</param>
         /// <param name="componentTypeName">Generated gameplay component type name whose authored same-module dependencies should be staged.</param>
-        void CopyGeneratedModuleDependencySourcesIntoGeneratedCore(string generatedModuleRootPath, string generatedCoreRootPath, string componentTypeName) {
+        internal static void CopyGeneratedModuleDependencySourcesIntoGeneratedCore(string generatedModuleRootPath, string generatedCoreRootPath, string componentTypeName) {
             if (string.IsNullOrWhiteSpace(generatedModuleRootPath)) {
                 throw new ArgumentException("Generated module root path must be provided.", nameof(generatedModuleRootPath));
             }
@@ -1081,7 +1082,7 @@ namespace helengine.editor {
         /// <param name="componentTypeName">Gameplay component type name whose authored support files are being staged.</param>
         /// <param name="relativePath">Module-relative native source path being staged.</param>
         /// <param name="sourcePath">Absolute authored generated source path.</param>
-        void CopyGeneratedDependencySourceIfNeeded(string generatedCoreRootPath, string componentTypeName, string relativePath, string sourcePath) {
+        static void CopyGeneratedDependencySourceIfNeeded(string generatedCoreRootPath, string componentTypeName, string relativePath, string sourcePath) {
             if (string.IsNullOrWhiteSpace(generatedCoreRootPath)) {
                 throw new ArgumentException("Generated core root path must be provided.", nameof(generatedCoreRootPath));
             }
@@ -1130,7 +1131,7 @@ namespace helengine.editor {
         /// <param name="sourcePath">Absolute authored generated source path.</param>
         /// <param name="pendingRelativePaths">Pending module-relative paths that still need to be processed.</param>
         /// <param name="visitedRelativePaths">Already processed module-relative paths used to avoid cycles.</param>
-        void EnqueueLocalGeneratedModuleIncludes(
+        static void EnqueueLocalGeneratedModuleIncludes(
             string generatedModuleRootPath,
             string relativePath,
             string sourcePath,
@@ -1177,7 +1178,7 @@ namespace helengine.editor {
         /// <param name="sourceRelativePath">Module-relative source file path that declared the include.</param>
         /// <param name="includePath">Raw include path declared in the source file.</param>
         /// <returns>Normalized module-relative include path, or an empty string when the include does not target a same-module file.</returns>
-        string ResolveLocalGeneratedModuleIncludeRelativePath(string generatedModuleRootPath, string sourceRelativePath, string includePath) {
+        static string ResolveLocalGeneratedModuleIncludeRelativePath(string generatedModuleRootPath, string sourceRelativePath, string includePath) {
             if (string.IsNullOrWhiteSpace(generatedModuleRootPath)) {
                 throw new ArgumentException("Generated module root path must be provided.", nameof(generatedModuleRootPath));
             }
@@ -1211,7 +1212,7 @@ namespace helengine.editor {
         /// <param name="includeRelativePath">Module-relative local include path that was already resolved.</param>
         /// <param name="pendingRelativePaths">Pending module-relative paths that still need to be processed.</param>
         /// <param name="visitedRelativePaths">Already processed module-relative paths used to avoid cycles.</param>
-        void EnqueueGeneratedModuleCompanionSourceIfPresent(
+        static void EnqueueGeneratedModuleCompanionSourceIfPresent(
             string generatedModuleRootPath,
             string includeRelativePath,
             Queue<string> pendingRelativePaths,
@@ -1383,16 +1384,8 @@ namespace helengine.editor {
                 selectedStorageProfile,
                 selectedMediaProfile);
             CopyDirectoryTree(workspace.CookRootPath, Path.Combine(workspace.PackageRootPath, "cooked"));
-            if (supportsSceneCodeModules) {
-                foreach (PlatformBuildArtifact artifact in cookedManifest.CookedArtifacts.Where(artifact => !artifact.RelativePath.StartsWith("cooked/", StringComparison.Ordinal))) {
-                    string relativePath = CanonicalPackagedAssetPath.Normalize(artifact.RelativePath);
-                    string sourcePath = Path.GetFullPath(Path.Combine(workspace.ExecutionRootPath, relativePath));
-                    string sourcePrefix = Path.GetFullPath(workspace.ExecutionRootPath) + Path.DirectorySeparatorChar;
-                    if (!sourcePath.StartsWith(sourcePrefix, StringComparison.OrdinalIgnoreCase) || !File.Exists(sourcePath)) throw new FileNotFoundException("Selected scene runtime artifact was not packaged.", sourcePath);
-                    string destinationPath = Path.GetFullPath(Path.Combine(workspace.PackageRootPath, relativePath));
-                    Directory.CreateDirectory(Path.GetDirectoryName(destinationPath));
-                    File.Copy(sourcePath, destinationPath, true);
-                }
+            foreach (PlatformBuildArtifact artifact in cookedManifest.CookedArtifacts.Where(artifact => !artifact.RelativePath.StartsWith("cooked/", StringComparison.Ordinal))) {
+                PlatformRuntimeArtifactStager.Copy(workspace.ExecutionRootPath, workspace.PackageRootPath, artifact.RelativePath);
             }
         }
 
@@ -1533,7 +1526,7 @@ namespace helengine.editor {
                 PlatformBuildRequest assetsOnlyRequest = BuildScopedRequest(
                     queueItem,
                     cookedManifest,
-                    workspace.CookRootPath,
+                    workspace.PackageRootPath,
                     builderWorkingRootPath,
                     selectedBuildProfileId,
                     selectedGraphicsProfileId,
@@ -1578,7 +1571,7 @@ namespace helengine.editor {
             PlatformBuildRequest request = BuildRequest(
                 queueItem,
                 cookedManifest,
-                workspace.CookRootPath,
+                workspace.PackageRootPath,
                 builderWorkingRootPath,
                 selectedBuildProfileId,
                 selectedGraphicsProfileId,
@@ -1755,17 +1748,11 @@ namespace helengine.editor {
                 throw new ArgumentNullException(nameof(cookedManifest));
             }
 
-            string[] stagedFilePaths = Directory.GetFiles(stagingRoot, "*", SearchOption.AllDirectories);
-            Array.Sort(stagedFilePaths, StringComparer.OrdinalIgnoreCase);
-
-            PlatformBuildPayloadReference[] stagedPayloadReferences = new PlatformBuildPayloadReference[stagedFilePaths.Length];
-            HashSet<string> stagedRelativePaths = new(StringComparer.OrdinalIgnoreCase);
-            for (int index = 0; index < stagedFilePaths.Length; index++) {
-                string stagedFilePath = stagedFilePaths[index];
-                string relativePath = NormalizeStagedManifestRelativePath(
-                    stagingRoot,
-                    NormalizeRelativePath(Path.GetRelativePath(stagingRoot, stagedFilePath)));
-                stagedRelativePaths.Add(relativePath);
+            string[] stagedRuntimePaths = ResolveStagedRuntimeRelativePaths(stagingRoot, cookedManifest.CookedArtifacts);
+            PlatformBuildPayloadReference[] stagedPayloadReferences = new PlatformBuildPayloadReference[stagedRuntimePaths.Length];
+            HashSet<string> stagedRelativePaths = new(stagedRuntimePaths, StringComparer.Ordinal);
+            for (int index = 0; index < stagedRuntimePaths.Length; index++) {
+                string relativePath = stagedRuntimePaths[index];
                 stagedPayloadReferences[index] = new PlatformBuildPayloadReference(relativePath, relativePath);
             }
 
@@ -1845,7 +1832,19 @@ namespace helengine.editor {
                 selectedStorageProfileId,
                 queueItem.SelectedEnvironmentId,
                 nativeObjectCacheRootPath,
-                executionScope);
+                executionScope,
+                ResolveProjectNativeIncludeDirectories(ProjectRootPath));
+        }
+
+        /// <summary>Publishes the project's conventional native header root only when that optional directory exists.</summary>
+        /// <param name="projectRootPath">Source project root already owned by the build graph.</param>
+        /// <returns>The existing absolute native directory, or an empty list for projects without native headers.</returns>
+        internal static IReadOnlyList<string> ResolveProjectNativeIncludeDirectories(string projectRootPath) {
+            if (string.IsNullOrWhiteSpace(projectRootPath)) {
+                throw new ArgumentException("Source project root must be provided.", nameof(projectRootPath));
+            }
+            string nativeRoot = Path.GetFullPath(Path.Combine(projectRootPath, "native"));
+            return Directory.Exists(nativeRoot) ? [nativeRoot] : Array.Empty<string>();
         }
 
         /// <summary>
@@ -2177,6 +2176,23 @@ namespace helengine.editor {
             return normalizedRelativePath;
         }
 
+        /// <summary>Inventories cooked files and explicitly declared runtime artifacts from the final package without treating generated code as content.</summary>
+        /// <param name="stagingRoot">Package root containing the outputs of container and declared-artifact staging.</param>
+        /// <param name="cookedArtifacts">Authoritative declarations that retain selected runtime paths outside the cooked tree.</param>
+        /// <returns>Sorted canonical runtime paths visible to the builder and scene preload manifest.</returns>
+        static string[] ResolveStagedRuntimeRelativePaths(string stagingRoot, IReadOnlyList<PlatformBuildArtifact> cookedArtifacts) {
+            if (cookedArtifacts == null) {
+                throw new ArgumentNullException(nameof(cookedArtifacts));
+            }
+            HashSet<string> declaredPaths = new(cookedArtifacts.Select(artifact =>
+                CanonicalPackagedAssetPath.ValidateCanonical(artifact.RelativePath)), StringComparer.Ordinal);
+            return Directory.GetFiles(stagingRoot, "*", SearchOption.AllDirectories)
+                .Select(path => NormalizeStagedManifestRelativePath(stagingRoot, NormalizeRelativePath(Path.GetRelativePath(stagingRoot, path))))
+                .Where(path => path.StartsWith("cooked/", StringComparison.Ordinal) || declaredPaths.Contains(path))
+                .OrderBy(path => path, StringComparer.Ordinal)
+                .ToArray();
+        }
+
         static PlatformBuildArtifact[] ResolveStagedCookedArtifacts(PlatformBuildArtifact[] cookedArtifacts, ISet<string> stagedRelativePaths) {
             if (cookedArtifacts == null || cookedArtifacts.Length == 0) {
                 return [];
@@ -2193,7 +2209,7 @@ namespace helengine.editor {
                 }
 
                 if (!stagedRelativePaths.Contains(artifact.RelativePath)) {
-                    continue;
+                    throw new FileNotFoundException("Required cooked runtime artifact was omitted from staging: " + artifact.RelativePath, artifact.RelativePath);
                 }
 
                 stagedArtifacts.Add(artifact);

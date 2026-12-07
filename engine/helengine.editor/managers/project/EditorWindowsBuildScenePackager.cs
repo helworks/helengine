@@ -1189,6 +1189,25 @@ namespace helengine.editor {
                 : null;
         }
 
+        /// <summary>Packages an executable effect with selected numeric precision and reports every actual authored shader program dependency.</summary>
+        SceneAssetReference RewriteEffectReference(SceneAssetReference reference, string sourcePath, string buildRootPath) {
+            using FileStream input = File.OpenRead(sourcePath);
+            using EffectAsset effect = AssetSerializer.Deserialize(input) as EffectAsset
+                ?? throw new InvalidDataException("The referenced effect must contain an actual EffectAsset: " + reference.RelativePath);
+            helengine.vfx.VfxEffectValidator.Validate(effect);
+            foreach (EffectPassAsset pass in effect.Passes) {
+                string shaderSourcePath = ResolveProjectAssetPath(pass.ShaderPath);
+                if (!File.Exists(shaderSourcePath)) { throw new FileNotFoundException("The effect pass requires its actual authored HLSL source.", shaderSourcePath); }
+                if (!string.Equals(Path.GetExtension(shaderSourcePath), ".hlsl", StringComparison.OrdinalIgnoreCase)) { throw new InvalidDataException("Effect shader dependencies must point to authored HLSL sources: " + pass.ShaderPath); }
+                string shaderAssetId = ShaderAssetIdUtils.BuildShaderAssetId(shaderSourcePath, AssetsRootPath);
+                RememberReferencedShaderDependency(new PlatformShaderDependency(shaderAssetId, "FullscreenVS", pass.PixelEntryPoint, "default"));
+                pass.ShaderPath = ShaderRuntimeMaterialLoader.ResolveShaderPackagePath(shaderAssetId, EditorPlatformShaderTargetResolver.Resolve(TargetPlatformId));
+            }
+            string relativePath = NormalizeRelativePath(reference.RelativePath);
+            WriteAsset(Path.Combine(buildRootPath, relativePath), effect);
+            return CreateFileSystemReference(relativePath);
+        }
+
         /// <summary>
         /// Ensures one scene-level asset reference is exported into the packaged build root.
         /// </summary>
@@ -1205,6 +1224,28 @@ namespace helengine.editor {
             if (reference.SourceKind == SceneAssetReferenceSourceKind.FileSystem) {
                 string fullPath = ResolveProjectAssetPath(reference.RelativePath);
                 string fullExtension = Path.GetExtension(fullPath);
+                IPackagedAssetCooker packagedAssetCooker = AssetImportManager.ImporterRegistry.FindPackagedAssetCooker(fullExtension);
+                if (packagedAssetCooker != null) {
+                    PackagedAssetCookContext cookContext = new PackagedAssetCookContext(
+                        fullPath,
+                        buildRootPath,
+                        TargetPlatformId,
+                        SelectedEnvironmentId,
+                        (outputFullPath, asset) => WriteAsset(outputFullPath, asset),
+                        buildRelativePath => CreateFileSystemReference(buildRelativePath),
+                        (outputFullPath, bytes) => WriteBytes(outputFullPath, bytes));
+                    SceneAssetReference cookedReference = packagedAssetCooker.Cook(reference, cookContext);
+                    if (cookedReference == null) {
+                        throw new InvalidOperationException($"Packaged asset cooker for '{fullExtension}' returned no reference for '{reference.RelativePath}'.");
+                    }
+
+                    return cookedReference;
+                }
+
+
+                if (string.Equals(fullExtension, EffectAsset.FileExtension, StringComparison.OrdinalIgnoreCase)) {
+                    return RewriteEffectReference(reference, fullPath, buildRootPath);
+                }
                 if (AssetImportManager.IsModelExtension(fullExtension)) {
                     if (!AssetImportManager.TryLoadModelAsset(fullPath, out ModelAsset modelAsset) || modelAsset == null) {
                         throw new InvalidOperationException($"Model reference '{reference.RelativePath}' could not be imported into a packaged model asset. Source={AssetImportManager.DescribeAssetPathForDiagnostics(fullPath)}");
@@ -2630,6 +2671,8 @@ namespace helengine.editor {
                     fieldValues[VertexProgramFieldId] = StandardVertexProgramName;
                     fieldValues[PixelProgramFieldId] = StandardPixelProgramName;
                 }
+            } else if (IsStandardShaderSchema(materialSettings.SchemaId) && useCustomShader) {
+                fieldValues[VariantFieldId] = materialAsset.Variant;
             } else {
                 fieldValues[VariantFieldId] = MeshVariantName;
             }
