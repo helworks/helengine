@@ -249,7 +249,9 @@ namespace helengine.editor {
                     EditorGeneratedCoreRegenerationService.UsesCompactNativeExceptionMessages(selectedBuildProfile, selectedCodegenProfile, effectiveCodegenOptionValues),
                     EditorGeneratedCoreRegenerationService.UsesNativeExceptions(selectedBuildProfile, selectedCodegenProfile, effectiveCodegenOptionValues));
             }
-            CodeCookService.WriteCombinedFeatureManifest(CodegenToolProvider.Resolve(), workspace.GeneratedCoreRootPath);
+            // Only the scene-code-modules generated config keeps feature definitions in a separate header the combined producer
+            // can rewrite; every other config carries its feature defines inline and the producer rejects it.
+            if (sceneCodeModules) CodeCookService.WriteCombinedFeatureManifest(CodegenToolProvider.Resolve(), workspace.GeneratedCoreRootPath);
             EditorGeneratedCoreRegenerationService.WriteGeneratedCoreTranslationUnit(workspace.GeneratedCoreRootPath);
             cookedManifest = ReplaceCodeModules(cookedManifest, codeModules);
             cookedManifest = ApplyRuntimeFeatureManifest(cookedManifest);
