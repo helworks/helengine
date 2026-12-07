@@ -5,6 +5,7 @@
 #include "ShaderProgramAsset.hpp"
 #include "ShaderBinaryAsset.hpp"
 #include "ShaderBindingAsset.hpp"
+#include "ShaderConstantMemberAsset.hpp"
 #include "ShaderMaterialAsset.hpp"
 #include "ShaderRuntimeMaterial.hpp"
 #include "ShaderRuntimeMaterialLoader.hpp"
@@ -15,6 +16,7 @@
 #include "AssetSerializer.hpp"
 #include "vulkan_material_asset_loader.hpp"
 #include "vulkan_mesh_batch_eligibility.hpp"
+#include "vulkan_scene_shader_contract.hpp"
 #include "RuntimeContentManagerConfiguration.hpp"
 #include "ContentManager.hpp"
 #include "Core.hpp"
@@ -122,8 +124,53 @@ void VulkanRenderManager3D::AddBindings(VulkanMaterialResource& resource,::Shade
     const auto vertexCode=ReadShader(shader,material->VertexProgram,::ShaderStage::Vertex,material->Variant),pixelCode=ReadShader(shader,material->PixelProgram,::ShaderStage::Pixel,material->Variant);
     resource.BatchPipelineKey=InternBatchPipeline(resource,vertexCode,vertex->EntryPoint.raw(),pixelCode,pixel->EntryPoint.raw(),state);
     resource.SupportsBatching=VulkanMeshBatchEligibility::Supports(resource.ShaderId,material->VertexProgram.raw(),material->PixelProgram.raw(),material->Variant.raw(),state.BlendMode);
+    const bool sceneEnabled=VulkanSceneShaderContract::Enabled(std::getenv("HELENGINE_VULKAN_SEPARATED_SCENE"));
+    ::ShaderProgramAsset* sceneVertex=nullptr;::ShaderProgramAsset* scenePixel=nullptr;
+    if(sceneEnabled && resource.SupportsBatching) {
+        for(int32_t index=0;shader->Programs && index<shader->Programs->Length;++index) {
+            auto* program=(*shader->Programs)[index];if(!program) continue;
+            if(program->Name=="ForwardStandardShader.scene.vs") {
+                if(sceneVertex || program->Stage!=::ShaderStage::Vertex) throw std::invalid_argument("Malformed separated scene vertex program.");
+                sceneVertex=program;
+            }
+            if(program->Name=="ForwardStandardShader.scene.ps") {
+                if(scenePixel || program->Stage!=::ShaderStage::Pixel) throw std::invalid_argument("Malformed separated scene pixel program.");
+                scenePixel=program;
+            }
+        }
+        if((sceneVertex==nullptr)!=(scenePixel==nullptr)) throw std::invalid_argument("Separated scene shader package requires both program stages.");
+    }
+    if(sceneVertex) {
+        resource.SceneVariant=std::make_shared<VulkanMaterialResource>();
+        auto& scene=*resource.SceneVariant;scene.ShaderId=resource.ShaderId;scene.SupportsBatching=true;scene.SeparatedScene=true;
+        for(auto* program:{sceneVertex,scenePixel}) {
+            for(int32_t index=0;program->Bindings && index<program->Bindings->Length;++index) {
+                auto* binding=(*program->Bindings)[index];if(!binding) throw std::invalid_argument("Scene shader reflection contains a null resource.");
+                if(binding->Name!="TransformBuffer" && binding->Name!="SceneFrameBuffer" && binding->Name!="SceneMaterialFlagsBuffer") continue;
+                std::vector<VulkanSceneShaderContract::Member> members;
+                for(int32_t memberIndex=0;binding->Members && memberIndex<binding->Members->Length;++memberIndex) {
+                    auto* member=(*binding->Members)[memberIndex];if(!member) throw std::invalid_argument("Scene shader reflection contains a null constant member.");
+                    members.push_back({member->Name.raw(),member->Type.raw(),member->Offset,member->Size});
+                }
+                VulkanSceneShaderContract::ValidateMembers(binding->Name.raw(),members);
+            }
+        }
+        AddBindings(scene,sceneVertex,VK_SHADER_STAGE_VERTEX_BIT);AddBindings(scene,scenePixel,VK_SHADER_STAGE_FRAGMENT_BIT);
+        VulkanSceneShaderContract::Validate(resource.Bindings,scene.Bindings);
+        for(const auto& binding:scene.Bindings) if(binding.Layout.Type==VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER) {++scene.UniformBindingCount;if(binding.Name=="TransformBuffer")++scene.TransformBindingCount;}
+    }
     resource.Pipeline=MeshRenderer.UploadMaterial(vertexCode,vertex->EntryPoint.raw(),pixelCode,pixel->EntryPoint.raw(),bindings,state);
-    try { Materials.emplace(runtime.get(),resource); } catch (...) { MeshRenderer.ReleaseMaterial(resource.Pipeline); throw; }
+    size_t scenePipeline=0;bool sceneUploaded=false;
+    try {
+        if(resource.SceneVariant) {
+            auto& scene=*resource.SceneVariant;
+            const auto sceneVertexCode=ReadShader(shader,sceneVertex->Name,::ShaderStage::Vertex,material->Variant),scenePixelCode=ReadShader(shader,scenePixel->Name,::ShaderStage::Pixel,material->Variant);
+            std::vector<VulkanMeshRenderer::BindingLayout> sceneBindings;for(const auto& binding:scene.Bindings)sceneBindings.push_back(binding.Layout);
+            scene.BatchPipelineKey=InternBatchPipeline(scene,sceneVertexCode,sceneVertex->EntryPoint.raw(),scenePixelCode,scenePixel->EntryPoint.raw(),state);
+            scenePipeline=MeshRenderer.UploadMaterial(sceneVertexCode,sceneVertex->EntryPoint.raw(),scenePixelCode,scenePixel->EntryPoint.raw(),sceneBindings,state);sceneUploaded=true;scene.Pipeline=scenePipeline;
+        }
+        Materials.emplace(runtime.get(),resource);
+    } catch (...) { if(sceneUploaded) MeshRenderer.ReleaseMaterial(scenePipeline);MeshRenderer.ReleaseMaterial(resource.Pipeline);throw; }
     if (std::getenv("HELENGINE_LINUX_DIAGNOSTICS") && Materials.size()%1024==0) { std::cout << "material_instances=" << Materials.size() << std::endl; }
     return runtime.release();
 }

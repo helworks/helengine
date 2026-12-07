@@ -20,6 +20,9 @@ public:
     };
     /// <summary>Owns versioned root-only CPU property copies until this native material resource is released.</summary>
     VulkanRootMaterialCache RootProperties;
+    /// <summary>Owns the optional separated reflected pipeline while this canonical resource preserves the legacy material contract.</summary>
+    std::shared_ptr<VulkanMaterialResource> SceneVariant;
+
     /// <summary>Retains one completed immutable root preparation until mutation, dynamic dependency change or native material release.</summary>
     VulkanPreparedMaterial Prepared;
     /// <summary>Identifies the renderer-owned native pipeline for this root material.</summary>
@@ -28,6 +31,8 @@ public:
     size_t BatchPipelineKey=0;
     /// <summary>Allows world-space baking only for the explicitly supported built-in opaque forward shader contract.</summary>
     bool SupportsBatching=false;
+    /// <summary>Uses the additional reflected scene shader ABI while retaining the authored public material layout.</summary>
+    bool SeparatedScene=false;
     /// <summary>Tracks the source shader so explicit invalidation can reject live material users.</summary>
     std::string ShaderId;
     /// <summary>Retains descriptor identities for immutable per-draw resource snapshots.</summary>

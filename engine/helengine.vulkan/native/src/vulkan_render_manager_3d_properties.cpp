@@ -8,7 +8,7 @@
 
 namespace helengine::vulkan {
 bool VulkanRenderManager3D::IsMaterialConstant(const VulkanMaterialResource::Binding& binding) {
-    return binding.Layout.Type==VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER && binding.Name!="TransformBuffer" && binding.Name!="ForwardLightBuffer" && binding.Name!="ShadowBuffer";
+    return binding.Layout.Type==VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER && binding.Name!="TransformBuffer" && binding.Name!="ForwardLightBuffer" && binding.Name!="ShadowBuffer" && binding.Name!="SceneFrameBuffer" && binding.Name!="SceneMaterialFlagsBuffer";
 }
 
 const VulkanRootMaterialCache::Payload* VulkanRenderManager3D::FindRootMaterialProperties(::ShaderRuntimeMaterial* material,VulkanInheritedMaterialCache& cache) {

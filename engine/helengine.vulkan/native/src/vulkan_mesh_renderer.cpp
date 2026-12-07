@@ -363,7 +363,8 @@ public:
         if(Draws.size()>UINT32_MAX) throw std::length_error("Vulkan mesh frame exceeds descriptor set allocation limits");
         auto& prepared=PreparedBindings.at(static_cast<size_t>(pass));
         if(Draws.empty()){prepared.reset();return {};}
-        std::vector<size_t> sizes;
+        std::vector<size_t> sizes,aliases;
+        std::unordered_map<const void*,size_t> sharedUniforms;
         std::array<uint32_t,3> counts{};std::vector<VkDescriptorSetLayout> layouts;layouts.reserve(Draws.size());
         VulkanFrameTraceScope LayoutTrace("Bindings.PlanLayout");
         LayoutTrace.AddCounters(Draws.size());
@@ -375,15 +376,17 @@ public:
                 ++count;
                 if(binding.Type==VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER) {
                     const auto buffer=std::find_if(draw.Buffers.begin(),draw.Buffers.end(),[&binding](const auto& item){return item.Slot==binding.Slot;});
-                    if(buffer==draw.Buffers.end() || buffer->Bytes.size()<binding.MinimumBytes) throw std::invalid_argument("Vulkan frame is missing required reflected uniform bytes");
-                    sizes.push_back(buffer->Bytes.size());
+                    if(buffer==draw.Buffers.end() || buffer->GetBytes().size()<binding.MinimumBytes) throw std::invalid_argument("Vulkan frame is missing required reflected uniform bytes");
+                    size_t canonical=sizes.size();
+                    if(buffer->SharedBytes) canonical=sharedUniforms.emplace(buffer->SharedBytes.get(),canonical).first->second;
+                    aliases.push_back(canonical);sizes.push_back(buffer->GetBytes().size());
                 }
             }
         }
         LayoutTrace.Finish();
-        if(!prepared || !prepared->Matches(layouts,sizes)) {
+        if(!prepared || !prepared->Matches(layouts,sizes,aliases)) {
             VulkanFrameTraceScope RebuildTrace("Bindings.RebuildPrepared");
-            auto replacement=std::make_unique<VulkanPreparedBindings>(Context,layouts,sizes,counts);
+            auto replacement=std::make_unique<VulkanPreparedBindings>(Context,layouts,sizes,counts,aliases);
             RebuildTrace.AddCounters(layouts.size(),replacement->GetUniformBytes());prepared=std::move(replacement);
         }else {
             VulkanFrameTraceScope ReuseTrace("Bindings.ReusePrepared");ReuseTrace.AddCounters(layouts.size(),prepared->GetUniformBytes());
@@ -397,8 +400,8 @@ public:
             for(const auto& binding:material.Bindings) {
                 if(binding.Type==VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER) {
                     const auto& buffer=*std::find_if(draw.Buffers.begin(),draw.Buffers.end(),[&binding](const auto& item){return item.Slot==binding.Slot;});
-                    if(prepared->WriteBuffer(uniformIndex++,drawIndex,binding.Slot,buffer.Bytes)) {
-                        DrawTrace.AddCounters(1,buffer.Bytes.size());++updatedUniforms;uploadedBytes+=buffer.Bytes.size();
+                    if(prepared->WriteBuffer(uniformIndex++,drawIndex,binding.Slot,buffer.GetBytes())) {
+                        DrawTrace.AddCounters(1,buffer.GetBytes().size());++updatedUniforms;uploadedBytes+=buffer.GetBytes().size();
                     }
                 }else {
                     const auto& image=std::find_if(draw.Images.begin(),draw.Images.end(),[&binding](const auto& item){return item.Slot==binding.Slot;})->Image;
@@ -618,7 +621,7 @@ void VulkanMeshRenderer::QueueDraw(size_t meshId,size_t materialId,std::span<con
     const auto& layout=material->second->Bindings;
     for(size_t index=0;index<buffers.size();++index) {
         const auto& buffer=buffers[index]; auto required=std::find_if(layout.begin(),layout.end(),[&buffer](const auto& item){return item.Slot==buffer.Slot;});
-        if(required==layout.end() || required->Type!=VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER || buffer.Bytes.size()<required->MinimumBytes || buffer.Bytes.size()>state.Context.GetProperties().limits.maxUniformBufferRange) throw std::invalid_argument("Vulkan draw has unknown, short or oversized reflected uniform bytes");
+        if(required==layout.end() || required->Type!=VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER || buffer.GetBytes().size()<required->MinimumBytes || buffer.GetBytes().size()>state.Context.GetProperties().limits.maxUniformBufferRange) throw std::invalid_argument("Vulkan draw has unknown, short or oversized reflected uniform bytes");
         for(size_t previous=0;previous<index;++previous) if(buffers[previous].Slot==buffer.Slot) throw std::invalid_argument("Vulkan draw repeats a uniform binding slot");
     }
     for(size_t index=0;index<images.size();++index) {

@@ -1,5 +1,6 @@
 #pragma once
 #include "vulkan_inherited_material_cache.hpp"
+#include "vulkan_scene_object.hpp"
 #include "RenderManager3D.hpp"
 #include "IRenderVisitor3D.hpp"
 #include "IShaderRenderManager3D.hpp"
@@ -92,6 +93,8 @@ private:
         VulkanMeshBatcher::Input Input;
         /// <summary>Identifies immutable retained input contents; zero denotes a transient submission.</summary>
         uint64_t Generation=0;
+        /// <summary>Retains camera-independent native matrices; pass composition supplies the current WVP later.</summary>
+        std::shared_ptr<const VulkanSceneObject> Object;
         /// <summary>Compares the current live material assignment without reading historical material pointers.</summary>
         const void* MaterialIdentity=nullptr;
         /// <summary>Retains a unique payload inline to avoid shared-control allocation when no material reference repeats.</summary>
@@ -105,6 +108,40 @@ private:
         /// <summary>Returns the completed payload retained through either of the explicit ownership paths.</summary>
         const VulkanMeshMaterialSnapshot& GetMaterial() const { return SharedMaterial?*SharedMaterial:OwnedMaterial.value(); }
     };
+    /// <summary>Recognizes camera-owned shadow resources excluded from retained material identities.</summary>
+    static bool IsSceneImage(const std::string& name);
+    /// <summary>Combines immutable material, object and published frame records after geometry routing is known.</summary>
+    void ComposeSceneBindings(const VulkanMeshMaterialSnapshot& material,const std::shared_ptr<const VulkanSceneObject>& object,bool baked,std::vector<VulkanMeshRenderer::BufferBinding>& buffers,std::vector<VulkanMeshRenderer::ImageBinding>& images);
+    /// <summary>Acquires a native object generation and marks its drawable live in the current frame.</summary>
+    void PrepareSceneObject(const void* drawable,uint32_t entityRuntimeId,::float4x4 world,const std::string& key);
+    /// <summary>Retains latest world generations for live drawable identities.</summary>
+    std::unordered_map<const void*,std::shared_ptr<const VulkanSceneObject>> SceneObjects;
+    /// <summary>Tracks frame visitation separately from immutable object values.</summary>
+    std::unordered_map<const void*,uint64_t> SceneObjectEpochs;
+    /// <summary>Supplies the object being synchronously submitted by Visit.</summary>
+    std::shared_ptr<const VulkanSceneObject> ActiveSceneObject;
+    /// <summary>Identifies the synchronous drawable whose object math is acquired lazily on its first scene material.</summary>
+    const void* CurrentSceneDrawable=nullptr;
+    /// <summary>Captures the stable live entity identity independently of drawable allocator addresses.</summary>
+    uint32_t CurrentSceneEntityId=0;
+    /// <summary>Provides monotonic identities to object world generations, including the baked identity object.</summary>
+    uint64_t NextSceneObjectGeneration=0;
+    /// <summary>Retains the identity world used only for actual baked output geometry.</summary>
+    std::shared_ptr<const VulkanSceneObject> IdentitySceneObject;
+    /// <summary>Builds each object's GPU32 transform once per published pass, retaining owners through upload.</summary>
+    std::unordered_map<std::shared_ptr<const VulkanSceneObject>,std::shared_ptr<const std::vector<uint8_t>>> ScenePassTransforms;
+    /// <summary>Owns the current pass camera position uniform.</summary>
+    std::shared_ptr<const std::vector<uint8_t>> SceneFrame;
+    /// <summary>Owns the current pass forward light uniform.</summary>
+    std::shared_ptr<const std::vector<uint8_t>> SceneLights;
+    /// <summary>Owns the current pass shadow metadata uniform.</summary>
+    std::shared_ptr<const std::vector<uint8_t>> SceneShadows;
+    /// <summary>Captures the atlas descriptor after shadow preparation succeeds.</summary>
+    VkDescriptorImageInfo SceneAtlasImage{};
+    /// <summary>Captures the neutral cube's sampler for this pass.</summary>
+    VkDescriptorImageInfo ScenePointSampler{};
+    /// <summary>Captures selected point-shadow descriptors after all caster passes succeed.</summary>
+    std::array<VkDescriptorImageInfo,4> ScenePointImages{};
     /// <summary>Queues an original draw directly when disabled or snapshots an ordered input for the active batcher.</summary>
     void QueueMeshSubmission(VulkanRuntimeModel* model,bool isStatic,const std::shared_ptr<const VulkanMeshBatchGeometry>& geometry,size_t pipeline,size_t pipelineKey,bool supported,uint32_t first,uint32_t count,std::vector<VulkanMeshRenderer::BufferBinding> buffers,std::vector<VulkanMeshRenderer::BufferBinding> bakedBuffers,std::vector<VulkanMeshRenderer::ImageBinding> images);
     /// <summary>Queues one original input while sharing its already-completed immutable material payload.</summary>

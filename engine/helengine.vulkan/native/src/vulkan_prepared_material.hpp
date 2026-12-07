@@ -7,18 +7,28 @@ namespace helengine::vulkan {
 class VulkanPreparedMaterial final {
 public:
     /// <summary>Returns shared immutable preparation only after property validation and matching shader/batching behavior.</summary>
-    std::shared_ptr<const VulkanMeshMaterialSnapshot> Read(bool propertiesValid,bool supported,bool buildKeys) const {
-        return propertiesValid && Snapshot && Snapshot->Supported==supported && BuildKeys==buildKeys?Snapshot:nullptr;
+    std::shared_ptr<const VulkanMeshMaterialSnapshot> Read(bool propertiesValid,bool supported,bool buildKeys,bool separatedScene=false) const {
+        return propertiesValid && Snapshot && Snapshot->Supported==supported && Snapshot->SeparatedScene==separatedScene && BuildKeys==buildKeys?Snapshot:nullptr;
     }
     /// <summary>Checks the successful dynamic guard without allocating; callers must validate properties and preparation mode first.</summary>
     bool MatchesDependencies(const std::string& world,uint64_t camera,uint64_t resources,size_t flags) const {
-        return DependenciesValid && Snapshot && WorldKey==world && CameraGeneration==camera && ResourceRevision==resources && Flags==flags;
+        return DependenciesValid && !MaterialOnly && Snapshot && WorldKey==world && CameraGeneration==camera && ResourceRevision==resources && Flags==flags;
     }
     /// <summary>Records dependencies only after the full binding validation or publication has completed successfully.</summary>
     void RecordDependencies(const std::string& world,uint64_t camera,uint64_t resources,size_t flags) {
         InvalidateDependencies();
         if(!Snapshot || camera==0) throw std::invalid_argument("Prepared dependencies require a completed snapshot and camera state.");
-        WorldKey=world;CameraGeneration=camera;ResourceRevision=resources;Flags=flags;DependenciesValid=true;
+        MaterialOnly=false;WorldKey=world;CameraGeneration=camera;ResourceRevision=resources;Flags=flags;DependenciesValid=true;
+    }
+    /// <summary>Tests material lifetime and flag dependencies without treating camera/world state as material identity.</summary>
+    bool MatchesMaterialDependencies(uint64_t resources,size_t flags) const {
+        return DependenciesValid && MaterialOnly && Snapshot && ResourceRevision==resources && Flags==flags;
+    }
+    /// <summary>Publishes the material-only guard after all sampled resources and property bytes were validated.</summary>
+    void RecordMaterialDependencies(uint64_t resources,size_t flags) {
+        InvalidateDependencies();
+        if(!Snapshot || !Snapshot->SeparatedScene) throw std::invalid_argument("Material-only dependencies require a separated scene snapshot.");
+        MaterialOnly=true;ResourceRevision=resources;Flags=flags;DependenciesValid=true;
     }
     /// <summary>Prevents an attempted or failed refresh from reusing its predecessor's dynamic guard.</summary>
     void InvalidateDependencies() {DependenciesValid=false;}
@@ -68,6 +78,8 @@ private:
     size_t Flags=0;
     /// <summary>Becomes true only after all dependency recording completed successfully.</summary>
     bool DependenciesValid=false;
+    /// <summary>Discriminates explicit material-only guards from legacy world/camera guards.</summary>
+    bool MaterialOnly=false;
     /// <summary>Owns at most the latest successful material/world preparation, bounded by live native root materials.</summary>
     std::shared_ptr<const VulkanMeshMaterialSnapshot> Snapshot;
     /// <summary>Distinguishes keyless direct drawing from keyed batch preparation.</summary>

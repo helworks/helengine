@@ -13,6 +13,19 @@ public:
     size_t Pipeline;
     /// <summary>Restricts geometry baking to the supported standard opaque contract.</summary>
     bool Supported;
+    /// <summary>Requires final draw composition with immutable scene records; snapshots contain material data only.</summary>
+    bool SeparatedScene=false;
+    /// <summary>Retains reflected camera/object slots so unused shader uniforms are never attached.</summary>
+    std::vector<uint32_t> SceneUniformSlots;
+    /// <summary>Retains only shadow descriptor reflection; actual handles belong to the published camera pass.</summary>
+    struct SceneImageBinding {
+        /// <summary>Names the camera-owned shadow image or sampler without retaining its previous pass handle.</summary>
+        std::string Name;
+        /// <summary>Preserves the selected shader descriptor slot and expected view type.</summary>
+        VulkanMeshRenderer::BindingLayout Layout;
+    };
+    /// <summary>Retains camera descriptor declarations for final per-pass composition.</summary>
+    std::vector<SceneImageBinding> SceneImages;
     /// <summary>Retains original world uniforms for unchanged source-range drawing.</summary>
     std::vector<VulkanMeshRenderer::BufferBinding> Buffers;
     /// <summary>Retains identity-world uniforms for baked geometry drawing.</summary>
@@ -26,14 +39,14 @@ public:
     /// <summary>Stores only changed baked uniforms; unchanged bytes remain owned by Buffers until a selected baked draw materializes its bindings.</summary>
     bool SparseBaked;
     /// <summary>Finishes exact binary keys before the owner can publish immutable bindings to ordered submissions.</summary>
-    VulkanMeshMaterialSnapshot(size_t pipeline,size_t pipelineKey,bool supported,std::vector<VulkanMeshRenderer::BufferBinding> buffers,std::vector<VulkanMeshRenderer::BufferBinding> bakedBuffers,std::vector<VulkanMeshRenderer::ImageBinding> images,bool buildKeys=true,bool sparseBaked=false)
-        :Pipeline(pipeline),Supported(supported),Buffers(std::move(buffers)),BakedBuffers(std::move(bakedBuffers)),Images(std::move(images)),SparseBaked(sparseBaked),PayloadBytesValue(0) {
-        for(const auto& buffer:Buffers) PayloadBytesValue+=buffer.Bytes.size();
-        for(const auto& buffer:BakedBuffers) PayloadBytesValue+=buffer.Bytes.size();
+    VulkanMeshMaterialSnapshot(size_t pipeline,size_t pipelineKey,bool supported,std::vector<VulkanMeshRenderer::BufferBinding> buffers,std::vector<VulkanMeshRenderer::BufferBinding> bakedBuffers,std::vector<VulkanMeshRenderer::ImageBinding> images,bool buildKeys=true,bool sparseBaked=false,bool separatedScene=false)
+        :Pipeline(pipeline),Supported(supported),SeparatedScene(separatedScene),Buffers(std::move(buffers)),BakedBuffers(std::move(bakedBuffers)),Images(std::move(images)),SparseBaked(sparseBaked),PayloadBytesValue(0) {
+        for(const auto& buffer:Buffers) PayloadBytesValue+=buffer.GetBytes().size();
+        for(const auto& buffer:BakedBuffers) PayloadBytesValue+=buffer.GetBytes().size();
         if(SparseBaked) {
             for(size_t i=0;i<BakedBuffers.size();++i) {
                 const auto& replacement=BakedBuffers[i];bool found=false;
-                for(const auto& original:Buffers) if(original.Slot==replacement.Slot && original.Bytes.size()==replacement.Bytes.size()) found=true;
+                for(const auto& original:Buffers) if(original.Slot==replacement.Slot && original.GetBytes().size()==replacement.GetBytes().size()) found=true;
                 if(!found) throw std::invalid_argument("Sparse baked uniform requires a matching original slot and byte size.");
                 for(size_t j=0;j<i;++j) if(BakedBuffers[j].Slot==replacement.Slot) throw std::invalid_argument("Sparse baked uniforms repeat a replacement slot.");
             }
@@ -74,8 +87,8 @@ private:
         const auto& bindings=SparseBaked?Buffers:BakedBuffers;
         for(const auto& original:bindings) {
             const auto& buffer=EffectiveBaked(original);
-            const size_t bytes=2*sizeof(uint64_t)+sizeof(buffer.Slot)+buffer.Bytes.size();stateBytes+=bytes;
-            if(buffer.Slot==0 && buffer.Bytes.size()==224) cacheBytes+=sizeof(uint64_t)+16;
+            const size_t bytes=2*sizeof(uint64_t)+sizeof(buffer.Slot)+buffer.GetBytes().size();stateBytes+=bytes;
+            if(buffer.Slot==0 && buffer.GetBytes().size()==224) cacheBytes+=sizeof(uint64_t)+16;
             else if(buffer.Slot>2) cacheBytes+=bytes;
         }
         for(const auto& image:Images) {
@@ -87,9 +100,9 @@ private:
         if(buildCache) {CacheState.reserve(cacheBytes);Append(CacheState,&pipelineKey,sizeof(pipelineKey));}
         for(const auto& original:bindings) {
             const auto& buffer=EffectiveBaked(original);
-            Append(State,&buffer.Slot,sizeof(buffer.Slot));Append(State,buffer.Bytes.data(),buffer.Bytes.size());
-            if(buildCache && buffer.Slot==0 && buffer.Bytes.size()==224) Append(CacheState,buffer.Bytes.data()+208,16);
-            else if(buildCache && buffer.Slot>2) { Append(CacheState,&buffer.Slot,sizeof(buffer.Slot));Append(CacheState,buffer.Bytes.data(),buffer.Bytes.size()); }
+            Append(State,&buffer.Slot,sizeof(buffer.Slot));Append(State,buffer.GetBytes().data(),buffer.GetBytes().size());
+            if(buildCache && buffer.Slot==0 && buffer.GetBytes().size()==224) Append(CacheState,buffer.GetBytes().data()+208,16);
+            else if(buildCache && buffer.Slot>2) { Append(CacheState,&buffer.Slot,sizeof(buffer.Slot));Append(CacheState,buffer.GetBytes().data(),buffer.GetBytes().size()); }
         }
         for(const auto& image:Images) {
             Append(State,&image.Slot,sizeof(image.Slot));Append(State,&image.ViewType,sizeof(image.ViewType));Append(State,&image.Image.sampler,sizeof(image.Image.sampler));Append(State,&image.Image.imageView,sizeof(image.Image.imageView));Append(State,&image.Image.imageLayout,sizeof(image.Image.imageLayout));

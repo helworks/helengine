@@ -30,7 +30,7 @@ namespace helengine::vulkan {
 VulkanRenderManager3D::VulkanRenderManager3D(VulkanRenderer2D& renderer,VulkanRenderManager2D& bridge) : Renderer(renderer), Bridge(bridge), MeshRenderer(renderer.GetContext(),renderer.GetShaderRoot()), NeutralShadowAtlas(MeshRenderer.CreateDepthShadow(1,1)), NeutralPointShadow(MeshRenderer.CreatePointShadow(1)) { }
 
 VulkanRenderManager3D::~VulkanRenderManager3D() {
-    MeshRenderer.DiscardFrame(); ClearMeshSubmissions(); RetainedRuns.clear(); Batcher.reset();
+    MeshRenderer.DiscardFrame(); ClearMeshSubmissions(); RetainedRuns.clear(); SceneObjects.clear(); SceneObjectEpochs.clear(); ScenePassTransforms.clear(); ActiveSceneObject.reset(); Batcher.reset();
     MaterialPreparations.clear();
     for (auto* model : Models) { model->Dispose(); delete model; }
     for (const auto& material : Materials) { material.first->Dispose(); delete material.first; }
@@ -90,6 +90,7 @@ void VulkanRenderManager3D::ReleaseMaterial(::RuntimeMaterial* material) {
     if (found!=Materials.end()) {
         const auto bytes=found->second.RootProperties.GetRetainedBytes();
         RootCacheRetainedBytes-=bytes;RootCachePayloadBytes-=found->second.RootProperties.GetPayloadBytes();if(bytes) --RootCacheEntries;
+        if(found->second.SceneVariant) MeshRenderer.ReleaseMaterial(found->second.SceneVariant->Pipeline);
         MeshRenderer.ReleaseMaterial(found->second.Pipeline); Materials.erase(found);
     }
     ::RenderManager3D::ReleaseMaterial(material);
@@ -97,7 +98,7 @@ void VulkanRenderManager3D::ReleaseMaterial(::RuntimeMaterial* material) {
 
 void VulkanRenderManager3D::Dispose() {
     if (Disposed) { return; }
-    MeshRenderer.DiscardFrame(); ClearMeshSubmissions(); RetainedRuns.clear(); Batcher.reset();
+    MeshRenderer.DiscardFrame(); ClearMeshSubmissions(); RetainedRuns.clear(); SceneObjects.clear(); SceneObjectEpochs.clear(); ScenePassTransforms.clear(); ActiveSceneObject.reset(); Batcher.reset();
     // Discard all dependency retention once before bulk release, avoiding a full cache scan for every root.
     MaterialPreparations.clear();
     while (!Models.empty()) { ReleaseModel(*Models.begin()); }
@@ -121,6 +122,7 @@ void VulkanRenderManager3D::Visit(::IDrawable3D* drawable) {
     // Capture interface-derived ownership before constructing reusable material payloads.
     const auto world=parent->get_WorldTransformMatrix();
     const auto worldKey=VulkanMatrixKey::Create(world);
+    ActiveSceneObject.reset();CurrentSceneDrawable=drawable;CurrentSceneEntityId=parent->get_SceneEntityRuntimeId();
     const bool isStatic=parent->get_Static();
     std::array<std::vector<uint8_t>,4> worldTransforms,identityTransforms;
     std::shared_ptr<const VulkanMeshBatchGeometry> batchGeometry;
@@ -130,7 +132,7 @@ void VulkanRenderManager3D::Visit(::IDrawable3D* drawable) {
         auto& run=RetainedRuns[drawable];
         const auto cameraGeneration=CameraPreparation.Get();
         const auto resourceGeneration=Renderer.GetContext().GetSampledResourceRevision();
-        if(run.WorldKey!=worldKey || run.CameraGeneration!=cameraGeneration || run.ResourceGeneration!=resourceGeneration) {
+        if(run.WorldKey!=worldKey || run.ResourceGeneration!=resourceGeneration) {
             run.Submissions.clear();run.WorldKey=worldKey;run.CameraGeneration=cameraGeneration;run.ResourceGeneration=resourceGeneration;
         }
         run.Submissions.resize(submeshes->Length);run.Epoch=SubmissionEpoch;retained=&run;
@@ -152,7 +154,7 @@ void VulkanRenderManager3D::Visit(::IDrawable3D* drawable) {
         if(retained) {
             const auto snapshot=reuseMaterials?visit.GetOrCreate(material,[&] { return BuildMaterialSnapshot(material,world,worldKey,worldTransforms,identityTransforms); }):BuildMaterialSnapshot(material,world,worldKey,worldTransforms,identityTransforms);
             const auto& previous=retained->Submissions[index];
-            const bool unchanged=previous && previous->SharedMaterial==snapshot && previous->MaterialIdentity==material && previous->Input.Mesh==model->Mesh && previous->Input.Source==model->BatchSource && previous->Input.First==submesh->get_IndexStart() && previous->Input.Count==submesh->get_IndexCount();
+            const bool unchanged=previous && (!snapshot->SeparatedScene || previous->Object==ActiveSceneObject) && previous->SharedMaterial==snapshot && previous->MaterialIdentity==material && previous->Input.Mesh==model->Mesh && previous->Input.Source==model->BatchSource && previous->Input.First==submesh->get_IndexStart() && previous->Input.Count==submesh->get_IndexCount();
             if(!unchanged && snapshot->Supported && !batchGeometry) batchGeometry=std::make_shared<VulkanMeshBatchGeometry>(world,worldKey);
             QueueRetainedMeshSubmission(*retained,index,model,material,snapshot,batchGeometry,submesh->get_IndexStart(),submesh->get_IndexCount());
         } else if(reuseMaterials) {
@@ -165,7 +167,12 @@ void VulkanRenderManager3D::Visit(::IDrawable3D* drawable) {
             QueueMeshSubmission(model,isStatic,batchGeometry,std::move(snapshot),submesh->get_IndexStart(),submesh->get_IndexCount());
         } else {
             const auto snapshot=BuildMaterialSnapshot(material,world,worldKey,worldTransforms,identityTransforms);
-            MeshRenderer.QueueDraw(model->Mesh,snapshot->Pipeline,snapshot->Buffers,snapshot->Images,submesh->get_IndexStart(),submesh->get_IndexCount());++LastDrawCalls;
+            if(snapshot->SeparatedScene) {
+                std::vector<VulkanMeshRenderer::BufferBinding> buffers;std::vector<VulkanMeshRenderer::ImageBinding> images;
+                ComposeSceneBindings(*snapshot,ActiveSceneObject,false,buffers,images);
+                MeshRenderer.QueueDraw(model->Mesh,snapshot->Pipeline,buffers,images,submesh->get_IndexStart(),submesh->get_IndexCount());
+            } else MeshRenderer.QueueDraw(model->Mesh,snapshot->Pipeline,snapshot->Buffers,snapshot->Images,submesh->get_IndexStart(),submesh->get_IndexCount());
+            ++LastDrawCalls;
         }
     }
 }
@@ -297,6 +304,11 @@ void VulkanRenderManager3D::Draw() {
         if (!initialized) { Renderer.BeginFrame({0,0,0,TransparentOutputs.at(handle)?0.0f:1.0f}); LastPixels=Renderer.EndFrame(ReadbackEnabled); }
         OutputPixels.at(handle)=LastPixels;
         OutputReadiness.at(handle)=completeSceneCameraRendered;
+    }
+    // Object lifetime is bounded even when direct drawing bypasses the geometry batcher.
+    ActiveSceneObject.reset();ScenePassTransforms.clear();
+    for(auto entry=SceneObjectEpochs.begin();entry!=SceneObjectEpochs.end();) {
+        if(entry->second!=SubmissionEpoch) {SceneObjects.erase(entry->first);entry=SceneObjectEpochs.erase(entry);} else ++entry;
     }
     if(Batcher) {
         Batcher->EndFrame();

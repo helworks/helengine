@@ -11,12 +11,19 @@ namespace helengine::vulkan {
 class VulkanPreparedBindings final {
 public:
     /// <summary>Allocates a complete replacement before publication; partial allocation failures release all acquired resources.</summary>
-    VulkanPreparedBindings(VulkanContext& context,const std::vector<VkDescriptorSetLayout>& layouts,const std::vector<size_t>& sizes,const std::array<uint32_t,3>& counts)
+    VulkanPreparedBindings(VulkanContext& context,const std::vector<VkDescriptorSetLayout>& layouts,const std::vector<size_t>& sizes,const std::array<uint32_t,3>& counts,const std::vector<size_t>& aliases={})
         :Context(context),Layouts(layouts),Sizes(sizes),ResourceRevision(context.GetSampledResourceRevision()) {
         if(layouts.empty() || layouts.size()>UINT32_MAX || counts[0]!=sizes.size()) throw std::invalid_argument("Prepared bindings require nonempty layouts and exact uniform counts.");
         const auto& limits=context.GetProperties().limits;
         UniformArenaLayout plan(limits.minUniformBufferOffsetAlignment,limits.maxUniformBufferRange,std::numeric_limits<size_t>::max());
-        for(size_t size:sizes) Offsets.push_back(plan.Add(size));
+        if(!aliases.empty() && aliases.size()!=sizes.size()) throw std::invalid_argument("Uniform aliases require one canonical index per binding.");
+        for(size_t index=0;index<sizes.size();++index) {
+            const size_t canonical=aliases.empty()?index:aliases[index];
+            if(canonical>index || (canonical<index && (Aliases[canonical]!=canonical || sizes[canonical]!=sizes[index]))) throw std::invalid_argument("Uniform alias must reference an earlier canonical record of identical size.");
+            Aliases.push_back(canonical);
+            Offsets.push_back(canonical==index?plan.Add(sizes[index]):Offsets[canonical]);
+        }
+        PayloadWritten.resize(sizes.size(),false);
         Shadow.resize(static_cast<size_t>(plan.GetSize()));BufferWritten.resize(sizes.size(),false);
         Images.resize(static_cast<size_t>(counts[1])+counts[2]);ImageWritten.resize(Images.size(),false);
         Sets.resize(layouts.size());
@@ -41,17 +48,21 @@ public:
     /// <summary>Prevents replacing live resource handles through copy assignment.</summary>
     VulkanPreparedBindings& operator=(const VulkanPreparedBindings&)=delete;
     /// <summary>Rejects schema changes and sampled-handle reuse after any renderer resource retirement.</summary>
-    bool Matches(const std::vector<VkDescriptorSetLayout>& layouts,const std::vector<size_t>& sizes) const {
-        return ResourceRevision==Context.GetSampledResourceRevision() && Layouts==layouts && Sizes==sizes;
+    bool Matches(const std::vector<VkDescriptorSetLayout>& layouts,const std::vector<size_t>& sizes,const std::vector<size_t>& aliases={}) const {
+        if(ResourceRevision!=Context.GetSampledResourceRevision() || Layouts!=layouts || Sizes!=sizes) return false;
+        if(!aliases.empty()) return Aliases==aliases;
+        for(size_t index=0;index<Aliases.size();++index) if(Aliases[index]!=index) return false;
+        return true;
     }
     /// <summary>Uploads only changed payloads and writes each stable buffer descriptor once for the retained schema.</summary>
     bool WriteBuffer(size_t uniformIndex,size_t drawIndex,uint32_t slot,std::span<const uint8_t> bytes) {
         if(uniformIndex>=Sizes.size() || bytes.size()!=Sizes[uniformIndex] || drawIndex>=Sets.size()) throw std::invalid_argument("Prepared uniform does not match its planned slice.");
         const size_t offset=static_cast<size_t>(Offsets[uniformIndex]);
-        const bool changed=!BufferWritten[uniformIndex] || std::memcmp(Shadow.data()+offset,bytes.data(),bytes.size())!=0;
+        const bool changed=!PayloadWritten[Aliases[uniformIndex]] || std::memcmp(Shadow.data()+offset,bytes.data(),bytes.size())!=0;
         if(changed) {
             std::memcpy(static_cast<uint8_t*>(Mapping)+offset,bytes.data(),bytes.size());
             std::memcpy(Shadow.data()+offset,bytes.data(),bytes.size());
+            PayloadWritten[Aliases[uniformIndex]]=true;
         }
         if(!BufferWritten[uniformIndex]) {
             VkDescriptorBufferInfo info{Arena->Get(),Offsets[uniformIndex],static_cast<VkDeviceSize>(bytes.size())};
@@ -80,6 +91,10 @@ private:
     std::vector<VkDescriptorSetLayout> Layouts;
     /// <summary>Stores exact ordered uniform ranges that define stable offsets.</summary>
     std::vector<size_t> Sizes;
+    /// <summary>Maps each descriptor to an earlier canonical immutable record, allowing safe shared arena slices.</summary>
+    std::vector<size_t> Aliases;
+    /// <summary>Tracks initialized payload storage separately from per-descriptor initialization.</summary>
+    std::vector<bool> PayloadWritten;
     /// <summary>Detects sampled resource retirement even if the driver recycles native handles.</summary>
     uint64_t ResourceRevision;
     /// <summary>Owns every descriptor set retained for this pass.</summary>

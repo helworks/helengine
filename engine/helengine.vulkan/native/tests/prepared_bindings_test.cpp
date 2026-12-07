@@ -38,6 +38,22 @@ int main() {
    layouts.push_back(layout);RequireTest(!prepared.Matches(layouts,sizes),"draw count invalidates layout");layouts.pop_back();
    context.InvalidateSampledResources();RequireTest(!prepared.Matches(layouts,sizes),"resource retirement invalidates descriptor ABA");
   }
+  {
+   std::vector<VkDescriptorSetLayout> layouts{layout,layout};
+   std::vector<size_t> sizes{16,16},aliases{0,0};
+   VulkanPreparedBindings prepared(context,layouts,sizes,{2,0,2},aliases);
+   VulkanPreparedBindings single(context,{layout},{16},{1,0,1});
+   RequireTest(prepared.GetUniformBytes()==single.GetUniformBytes(),"shared record occupies one GPU slice including alignment");
+   std::array<uint8_t,16> bytes{};bytes[0]=17;
+   RequireTest(prepared.WriteBuffer(0,0,0,bytes),"shared record first upload");
+   RequireTest(!prepared.WriteBuffer(1,1,0,bytes),"aliased descriptor must not upload twice");
+   RequireTest(prepared.Matches(layouts,sizes,aliases),"stable aliases must reuse GPU storage");
+   RequireTest(!prepared.Matches(layouts,sizes,{0,1}),"alias topology changes invalidate preparation");
+   bool rejected=false;try{VulkanPreparedBindings invalid(context,layouts,sizes,{2,0,2},{1,1});}catch(const std::invalid_argument&){rejected=true;}
+   RequireTest(rejected,"forward aliases must be rejected before allocation");
+   rejected=false;try{VulkanPreparedBindings invalid(context,layouts,{16,32},{2,0,2},aliases);}catch(const std::invalid_argument&){rejected=true;}
+   RequireTest(rejected,"aliases must preserve uniform size");
+  }
   vkDestroySampler(context.GetDevice(),replacementSampler,nullptr);vkDestroySampler(context.GetDevice(),sampler,nullptr);vkDestroyDescriptorSetLayout(context.GetDevice(),layout,nullptr);
   RequireTest(context.GetValidationErrorCount()==0,"Vulkan validation errors");
   std::cout<<"PASS persistent bindings reuse, updates, schema and retirement invalidation\n";
