@@ -23,6 +23,12 @@ public sealed class LinuxWindowCaptureTests {
         Assert.Equal(0,source.Reads);source.Fail=true;
         Assert.Throws<InvalidOperationException>(()=>capture.Capture(MediaTime.Zero,new(1,60)));
     }
+    /// <summary>State classification is forwarded from the source without a pixel read and is rejected after disposal.</summary>
+    [Fact] public void QueryStateForwardsWithoutReading() {
+        var source=new FakeLinuxWindowSource{State=LinuxWindowState.Unmapped};var capture=new LinuxWindowCapture(source);
+        Assert.Equal(LinuxWindowState.Unmapped,capture.QueryState());Assert.Equal(0,source.Reads);
+        capture.Dispose();Assert.Throws<ObjectDisposedException>(()=>capture.QueryState());
+    }
     /// <summary>Invalid explicit identifiers are rejected even before platform or display initialization.</summary>
     [Fact] public void RequiresExplicitWindowAndPid() {
         Assert.Throws<ArgumentOutOfRangeException>(()=>new LinuxWindowCapture(0,123));

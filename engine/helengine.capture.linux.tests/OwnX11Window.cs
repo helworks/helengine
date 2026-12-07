@@ -27,6 +27,8 @@ sealed class OwnX11Window : IDisposable {
             Marshal.WriteInt64(storage,processId);OwnX11WindowNative.XChangeProperty(Display,(nuint)Id,PidAtom,6,32,0,storage,1);Sync();
         } finally { Marshal.FreeHGlobal(storage); }
     }
+    /// <summary>Sets the fixture's legacy WM_NAME title so window listing can report it.</summary>
+    internal void SetTitle(string title) { OwnX11WindowNative.XStoreName(Display,(nuint)Id,title);Sync(); }
     /// <summary>Removes fixture identity to verify missing PID failure.</summary>
     internal void DeletePid() { OwnX11WindowNative.XDeleteProperty(Display,(nuint)Id,PidAtom);Sync(); }
     /// <summary>Repaints the fixture with the supplied packed TrueColor value.</summary>

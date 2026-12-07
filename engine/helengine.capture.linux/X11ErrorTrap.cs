@@ -37,6 +37,13 @@ sealed class X11ErrorTrap : IDisposable {
         X11Native.XSync(Display,0);
         ThrowIfFailure();
     }
+    /// <summary>Synchronizes and returns the first pending protocol error code (zero when none), consuming it so callers can classify expected failures such as BadWindow.</summary>
+    internal byte TakeErrorCode() {
+        X11Native.XSync(Display,0);
+        byte code=Failure.ErrorCode;
+        Failure=default;
+        return code;
+    }
     /// <summary>Reports the first native error without concealing later cleanup-only failures.</summary>
     void ThrowIfFailure() {
         if(Failure.ErrorCode==0) { return; }

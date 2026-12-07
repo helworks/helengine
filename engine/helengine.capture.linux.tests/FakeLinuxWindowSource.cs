@@ -8,6 +8,8 @@ sealed class FakeLinuxWindowSource : ILinuxWindowSource {
     internal bool Disposed;
     /// <summary>Injects a read failure rather than substituting black or stale pixels.</summary>
     internal bool Fail;
+    /// <summary>State reported by the classification query.</summary>
+    internal LinuxWindowState State=LinuxWindowState.Viewable;
     /// <summary>Single-pixel test geometry.</summary>
     public int Width=>1;
     /// <summary>Single-row test geometry.</summary>
@@ -17,6 +19,8 @@ sealed class FakeLinuxWindowSource : ILinuxWindowSource {
         if(Fail) { throw new InvalidOperationException("Window destroyed."); }
         Reads++;return [(byte)Reads,2,3,255];
     }
+    /// <summary>Reports the injected window state.</summary>
+    public LinuxWindowState QueryState()=>State;
     /// <summary>Records disposal independently of previously returned allocations.</summary>
     public void Dispose()=>Disposed=true;
 }

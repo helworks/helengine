@@ -10,6 +10,8 @@ static class OwnX11WindowNative {
     [DllImport("libX11.so.6")] internal static extern int XChangeProperty(nint display,nuint window,nuint property,nuint type,int format,int mode,nint data,int count);
     /// <summary>Removes the test-owned PID property to exercise absent-identity failure.</summary>
     [DllImport("libX11.so.6")] internal static extern int XDeleteProperty(nint display,nuint window,nuint property);
+    /// <summary>Sets the test-owned window's WM_NAME title.</summary>
+    [DllImport("libX11.so.6")] internal static extern int XStoreName(nint display,nuint window,string title);
     /// <summary>Maps a newly created test-owned window.</summary>
     [DllImport("libX11.so.6")] internal static extern int XMapWindow(nint display,nuint window);
     /// <summary>Unmaps only the test-owned target.</summary>

@@ -8,4 +8,6 @@ interface ILinuxWindowSource : IDisposable {
     int Height {get;}
     /// <summary>Returns a new opaque RGBA allocation after validating PID, visibility and geometry.</summary>
     byte[] ReadRgba();
+    /// <summary>Classifies the window's current availability without reading pixels.</summary>
+    LinuxWindowState QueryState();
 }

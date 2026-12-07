@@ -24,6 +24,12 @@ static class X11Native {
     [DllImport("libX11.so.6")] internal static extern int XSync(nint display,int discard);
     /// <summary>Temporarily replaces the process-wide Xlib protocol error handler.</summary>
     [DllImport("libX11.so.6")] internal static extern nint XSetErrorHandler(nint handler);
+    /// <summary>Returns the default screen's root window, used only as the starting point of window listing.</summary>
+    [DllImport("libX11.so.6")] internal static extern nuint XDefaultRootWindow(nint display);
+    /// <summary>Lists the direct children of a window; the returned array is released with XFree.</summary>
+    [DllImport("libX11.so.6")] internal static extern int XQueryTree(nint display,nuint window,out nuint root,out nuint parent,out nint children,out uint count);
+    /// <summary>Converts a window-relative position into another window's coordinates (used for root-relative client origins).</summary>
+    [DllImport("libX11.so.6")] internal static extern int XTranslateCoordinates(nint display,nuint source,nuint destination,int sourceX,int sourceY,out int destinationX,out int destinationY,out nuint child);
     /// <summary>Checks the Composite protocol version available on the chosen display.</summary>
     [DllImport("libXcomposite.so.1")] internal static extern int XCompositeQueryVersion(nint display,out int major,out int minor);
     /// <summary>Retains offscreen storage for the one selected window while preserving automatic presentation.</summary>
