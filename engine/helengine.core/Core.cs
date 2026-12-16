@@ -77,6 +77,9 @@ namespace helengine {
 
         /// <summary>Owns the portable user-file facade while borrowing its host backend.</summary>
         [NativeOwnedMember] UserFileService UserFilesValue;
+        /// <summary>Owns the control object while the platform retains its native video service.</summary>
+        [NativeOwnedMember] VideoPlayer VideoPlayerValue;
+
         /// <summary>Owns the asynchronous profiling lease and actual native capture acknowledgement.</summary>
         [NativeOwnedMember] RuntimeProfilingSession ProfilingSessionValue;
         /// <summary>Owns the optional transactional document service while borrowing its host backend.</summary>
@@ -208,6 +211,10 @@ namespace helengine {
         /// Gets the shared runtime audio manager when one backend has been configured by the active host.
         /// </summary>
         public AudioManager AudioManager { get; private set; }
+
+        /// <summary>Gets the shared video controls when the host has installed a fullscreen video backend.</summary>
+        [NativeBorrowedReturn]
+        public VideoPlayer VideoPlayer => VideoPlayerValue;
 
         /// <summary>
         /// Gets the message channel to the program hosting the engine, or null on platforms without such a host.
@@ -767,6 +774,17 @@ namespace helengine {
             AudioManager = new AudioManager(backend);
         }
 
+        /// <summary>Installs shared video controls over the host-owned fullscreen video backend.</summary>
+        /// <param name="backend">Platform backend which must outlive this core.</param>
+        public void SetVideoBackend([NativeRetainsBorrow] IVideoBackend backend) {
+            if (backend == null) {
+                throw new ArgumentNullException(nameof(backend));
+            }
+            VideoPlayerValue?.Stop();
+            NativeOwnership.Release(ref VideoPlayerValue);
+            VideoPlayerValue = new VideoPlayer(backend);
+        }
+
         /// <summary>
         /// Attaches the platform channel to the program hosting the engine, enabling <see cref="HostMessages"/>.
         /// </summary>
@@ -970,6 +988,8 @@ namespace helengine {
         /// Releases managed resources for render managers.
         /// </summary>
         public void Dispose() {
+            VideoPlayerValue?.Stop();
+            NativeOwnership.Release(ref VideoPlayerValue);
             if (TextEntry != null) { TextEntry.CancelActive(); }
             PointerInteractionSystem.Dispose();
             NativeOwnership.DisposeAndRelease(ref PlatformSettingsValue);
@@ -1137,6 +1157,7 @@ namespace helengine {
             if (shouldRecordUpdateStages) {
                 RecordUpdateStage("AfterAudioManagerUpdate");
             }
+            VideoPlayer?.Update();
             RuntimeExecutionPhaseProbe.SetCurrentPhaseId(RuntimeExecutionPhaseProbe.BeforeUpdatePhysicsPhaseId);
             if (shouldRecordUpdateStages) {
                 RecordUpdateStage("BeforeUpdatePhysics");

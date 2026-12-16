@@ -30,6 +30,7 @@ public sealed class WindowsMediaSourceResolver : IMediaSourceResolver {
             if(!string.Equals(hash,reference.Sha256,StringComparison.OrdinalIgnoreCase)) {throw new InvalidDataException("Media bytes changed since the composition was resolved.");}
             var file=new OwnedMediaFile(path,stream);IMediaSource source;
             if(reference.Kind=="image") {source=new ImageMediaSource(file,reference,Device);}
+            else if(reference.Kind=="video" && string.Equals(Path.GetExtension(path),".hvid",StringComparison.OrdinalIgnoreCase)) {source=new HvidMediaSource(file,reference,Device);}
             else if(reference.Kind=="video") {source=new VideoMediaSource(file,reference,Device);}
             else if(reference.Kind=="audio") {source=new AudioMediaSource(file);}
             else {throw new InvalidDataException("Unsupported media source kind.");}

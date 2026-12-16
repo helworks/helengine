@@ -3,6 +3,7 @@ using helengine.baseplatform.Definitions;
 using helengine.baseplatform.Player;
 using helengine.directx11;
 using helengine.editor;
+using helengine.media.windows;
 
 namespace helengine.player {
     /// <summary>
@@ -34,6 +35,7 @@ namespace helengine.player {
             PlayerWindow window = null;
             RuntimeSceneCatalog sceneCatalog = null;
             Core core = null;
+            WindowsHvidVideoBackend videoBackend = null;
             PlatformSettingsConfiguration runtimeSettings = null;
             try {
                 PlayerPlaySettings playSettings = options.PlaySettings;
@@ -105,6 +107,11 @@ namespace helengine.player {
                 core.Initialize(renderer3D, renderer3D.Render2D, input, options.CreateRuntimePlatformInfo(), coreOptions);
 
                 renderer3D.AddWindowWithFixedRenderSize(window.Handle, layout.ClientWidth, layout.ClientHeight, renderSize.Width, renderSize.Height, renderSize.PixelAspect);
+                if (WindowsHvidVideoBackend.HasHvidAssets(options.ContentRootPath)) {
+                    videoBackend = new WindowsHvidVideoBackend(options.ContentRootPath, renderer3D.Device, new WindowsCompositionAudioOutput());
+                    renderer3D.VideoBackend = videoBackend;
+                    core.SetVideoBackend(videoBackend);
+                }
                 core.SceneManager.LoadScene(options.SceneId, SceneLoadMode.Single);
 
                 RunFrameLoop(core, window, playSettings, startupStopwatch);
@@ -114,6 +121,7 @@ namespace helengine.player {
                 } else if (renderer3D != null) {
                     renderer3D.Dispose();
                 }
+                videoBackend?.Dispose();
                 if (sceneCatalog != null) {
                     sceneCatalog.Dispose();
                 }

@@ -1,6 +1,7 @@
 using helengine.baseplatform.Player;
 using helengine.directx11;
 using helengine.editor;
+using helengine.media.windows;
 
 namespace helengine.player {
     /// <summary>
@@ -8,6 +9,32 @@ namespace helengine.player {
     /// platform-cooked: each one is decoded by the platform player adapter and rebuilt as a standard desktop material.
     /// </summary>
     public sealed class PlayerRenderManager3D : DirectX11Renderer3D {
+        /// <summary>Reusable GPU fullscreen video presentation resources.</summary>
+        WindowsHvidVideoPresenter VideoPresenter;
+
+        /// <summary>Borrowed scene video backend installed by the desktop composition root.</summary>
+        public WindowsHvidVideoBackend VideoBackend { get; set; }
+
+        /// <summary>Draws video after scene geometry and before the existing UI pass, independent of scene camera or entity names.</summary>
+        public override void ExecutePresentPass(DirectX11RenderPassExecutionContext context) {
+            ArgumentNullException.ThrowIfNull(context);
+            var frame = VideoBackend?.CurrentFrame;
+            if (frame != null && context.Frame.Camera.RenderTarget == null) {
+                VideoPresenter ??= new WindowsHvidVideoPresenter(Device);
+                VideoPresenter.Present(frame, VideoBackend.DisplayAspectNumerator, VideoBackend.DisplayAspectDenominator,
+                    context.Surface.RenderTargetView, context.Surface.Width, context.Surface.Height);
+                Device.ImmediateContext.OutputMerger.SetTargets(context.Surface.DepthStencilView, context.Surface.RenderTargetView);
+            }
+            base.ExecutePresentPass(context);
+        }
+
+        /// <summary>Releases owned fullscreen presentation resources before the base renderer releases its device.</summary>
+        public override void Dispose() {
+            VideoPresenter?.Dispose();
+            VideoPresenter = null;
+            base.Dispose();
+        }
+
         /// <summary>
         /// Creates the player renderer.
         /// </summary>

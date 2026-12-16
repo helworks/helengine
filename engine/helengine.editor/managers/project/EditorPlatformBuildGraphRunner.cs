@@ -389,10 +389,12 @@ namespace helengine.editor {
 
             string settingsPath = Path.Combine(workspace.BuilderWorkingRootPath, "runtime-platform-settings.bin");
             File.WriteAllBytes(settingsPath, PlatformSettingsSerializer.WriteBytes(runtimeSettings));
+            string playerContentRoot = Path.Combine(workspace.BuilderWorkingRootPath, playerCapability.ContentRootRelativePath);
+            EditorPlayHvidAssets.Stage(ProjectRootPath, playerContentRoot);
             return new EditorPlayCookResult(
                 true,
                 packageResult.Message,
-                Path.Combine(workspace.BuilderWorkingRootPath, playerCapability.ContentRootRelativePath),
+                playerContentRoot,
                 cookedManifest.StartupSceneId,
                 ResolveStartupSceneCookedRelativePath(cookedManifest),
                 queueItem.SelectedGraphicsOptionValues,
