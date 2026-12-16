@@ -846,6 +846,22 @@ namespace helengine {
         static float4x4 CreateTransformMatrix(float3 position, float3 scale, float4 orientation) {
             float4x4 rotation;
             float4x4.CreateFromQuaternion(ref orientation, out rotation);
+            // A rotation about Z leaves the Z axis and homogeneous column intact.
+            // Scale its two rows and supply the translation directly. Retain the
+            // general products if invalid values could propagate through zero terms.
+            if (orientation.X == 0f && orientation.Y == 0f) {
+                Real m11 = scale.X * rotation.M11;
+                Real m12 = scale.X * rotation.M12;
+                Real m21 = scale.Y * rotation.M21;
+                Real m22 = scale.Y * rotation.M22;
+                if (RealEvaluation.IsFinite(m11) && RealEvaluation.IsFinite(m12) &&
+                    RealEvaluation.IsFinite(m21) && RealEvaluation.IsFinite(m22) &&
+                    RealEvaluation.IsFinite(scale.Z) && RealEvaluation.IsFinite(position.X) &&
+                    RealEvaluation.IsFinite(position.Y) && RealEvaluation.IsFinite(position.Z)) {
+                    return new float4x4(m11, m12, 0f, 0f, m21, m22, 0f, 0f,
+                                        0f, 0f, scale.Z, 0f, position.X, position.Y, position.Z, 1f);
+                }
+            }
             float4x4 size;
             float4x4.CreateScale(scale.X, scale.Y, scale.Z, out size);
             float4x4 scaleRotation;

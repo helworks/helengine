@@ -3,6 +3,32 @@ using helengine;
 namespace helengine.core.tests {
     /// <summary>Exercises matrix-only reads so legacy decomposed-cache state cannot hide stale affine transforms.</summary>
     public sealed class EntityWorldMatrixCacheTests {
+        /// <summary>Checks planar, reflected and tilted local transforms against the full matrix products.</summary>
+        [Fact]
+        public void LocalMatrix_MatchesScaleRotationTranslationProducts() {
+            using Core core = CreateCore();
+            Entity entity = new Entity(core);
+            for (int step = -64; step <= 64; step++) {
+                float angle = step * 0.077f;
+                float3 position = new float3(step * -0.5f, 43.125f + step, step % 7);
+                float3 scale = new float3(step / 13f, 2f - step / 8f, step % 3);
+                float4 orientation = new float4(0f, 0f, MathF.Sin(angle), MathF.Cos(angle));
+                if (step % 5 == 0) {
+                    orientation = new float4(0.125f, -0.25f, 0.75f, -0.5f);
+                }
+                entity.LocalPosition = position;
+                entity.LocalScale = scale;
+                entity.LocalOrientation = orientation;
+                float4x4.CreateScale(scale.X, scale.Y, scale.Z, out float4x4 size);
+                float4x4.CreateFromQuaternion(ref orientation, out float4x4 rotation);
+                float4x4.CreateTranslation(ref position, out float4x4 translation);
+                float4x4.Multiply(ref size, ref rotation, out float4x4 scaled);
+                float4x4.Multiply(ref scaled, ref translation, out float4x4 expected);
+                Assert.Equal(expected, entity.LocalTransformMatrix);
+                Assert.Equal(expected, entity.WorldTransformMatrix);
+            }
+        }
+
         /// <summary>Checks that both public and local transform setters refresh a descendant previously read only as a matrix.</summary>
         /// <param name="setter">Transform setter used after warming the matrix cache.</param>
         [Theory]
