@@ -50,6 +50,25 @@ def verify_bytes(data):
 class HvidTests(unittest.TestCase):
     """Exercise integrity checks and rational audio/video packet timing."""
 
+    def test_common_writer_preserves_ps1_packet_layout(self):
+        """Compare against the independent PS1 fixture across two index boundaries."""
+        expected, _ = fixture(31, 24000, 1001)
+        source = io.BytesIO(expected)
+        header = hvid.read_header(source)
+        packets = list(hvid.iter_packets(source, header))
+        output = io.BytesIO()
+        output.write(bytes(header["alignment"]))
+        entries = []
+        header["max_packet_bytes"] = 0
+        for packet in packets:
+            size = hvid.write_packet(output, header, entries, packet["frame_number"],
+                                     packet["first_audio_sample"], packet["audio"], packet["video"])
+            self.assertEqual(size, packet["total_packet_bytes"])
+        hvid.finalize(output, header, entries)
+        self.assertEqual(output.getvalue(), expected)
+        self.assertTrue(hvid.verify(output)["valid"])
+        self.assertFalse(output.closed)
+
     def test_layout_and_indexes(self):
         """Accept a complete stream with entries at frames zero, fifteen and thirty."""
         data, header = fixture()

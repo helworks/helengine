@@ -1,6 +1,25 @@
 ﻿# Helvideo / HVID v1
 
-Python 3.10+ command-line encoder for HVID, using FFmpeg/FFprobe and psxavenc 0.3.1. The Python modules use only the standard library. HVID v1 stores native PlayStation BS v2 MDEC frames and mono 22050 Hz SPU ADPCM, rather than a desktop codec relabeled for PS1.
+HVID v1 is a container. The selected platform specifies the audio and video payloads. Encoding uses Python 3.10+, FFmpeg and FFprobe. PlayStation also requires psxavenc 0.3.1. The Python modules use only the standard library.
+
+| Profile | Video | Audio | Alignment |
+| --- | --- | --- | --- |
+| ps1 (default) | BS v2 MDEC | SPU ADPCM, 22050 Hz mono | 2048 bytes |
+| n64 | MPEG-1 I pictures, 256 × 144 at 24 fps | Signed PCM16 big-endian, 22050 Hz mono | 128 bytes |
+
+## Nintendo 64
+
+Keep the `helengine-n64` checkout beside `helengine`. The backend owns the encoder and media limits. The common writer produces the packets and index. Use the same profile for encoding and verification. N64 output files must be new.
+
+```powershell
+python -B helvideo.py encode input.mp4 intro.HVD --platform n64
+python -B helvideo.py verify intro.HVD --platform n64
+python -B helvideo.py benchmark intro.HVD --platform n64
+```
+
+Both profiles accept `--audio-mix` with an FFmpeg filter graph ending in a single output named `[m]`. Without a mix they use the first audio stream or encode silence for a silent source. The desktop `decode` command currently supports the PlayStation profile.
+
+## PlayStation
 
 ```powershell
 python -B C:\dev\helworks\helengine\tools\helvideo\helvideo.py encode C:\dev\helworks\builds\helengine-ps1\windows\test.mp4 C:\dev\helworks\builds\helengine-ps1\windows\test.hvid --platform ps1 --size 256x192 --fps 15 --quality 100 --max-sectors 6 --psxavenc C:\dev\helworks\builds\helengine-ps1\windows\psxavenc\bin\psxavenc.exe
