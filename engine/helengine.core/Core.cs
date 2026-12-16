@@ -80,6 +80,9 @@ namespace helengine {
         /// <summary>Owns the control object while the platform retains its native video service.</summary>
         [NativeOwnedMember] VideoPlayer VideoPlayerValue;
 
+        /// <summary>Platform-owned optical drive diagnostics, available only on supporting targets.</summary>
+        IDiscBenchmark DiscBenchmarkValue;
+
         /// <summary>Owns the asynchronous profiling lease and actual native capture acknowledgement.</summary>
         [NativeOwnedMember] RuntimeProfilingSession ProfilingSessionValue;
         /// <summary>Owns the optional transactional document service while borrowing its host backend.</summary>
@@ -211,6 +214,10 @@ namespace helengine {
         /// Gets the shared runtime audio manager when one backend has been configured by the active host.
         /// </summary>
         public AudioManager AudioManager { get; private set; }
+
+        /// <summary>Exposes the optional diagnostic without transferring native lifetime to scene modules.</summary>
+        [NativeBorrowedReturn]
+        public IDiscBenchmark DiscBenchmark => DiscBenchmarkValue;
 
         /// <summary>Gets the shared video controls when the host has installed a fullscreen video backend.</summary>
         [NativeBorrowedReturn]
@@ -772,6 +779,12 @@ namespace helengine {
             }
 
             AudioManager = new AudioManager(backend);
+        }
+
+        /// <summary>Binds a resident diagnostic whose lifetime covers all scenes of this Core.</summary>
+        public void SetDiscBenchmark([NativeRetainsBorrow] IDiscBenchmark backend) {
+            if (backend == null) { throw new ArgumentNullException(nameof(backend)); }
+            DiscBenchmarkValue = backend;
         }
 
         /// <summary>Installs shared video controls over the host-owned fullscreen video backend.</summary>
