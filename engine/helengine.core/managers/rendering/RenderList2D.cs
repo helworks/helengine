@@ -175,11 +175,68 @@ namespace helengine {
         }
 
         /// <summary>
+        /// Checks the already ordered prefix of a group of sibling drawables. At equal depth,
+        /// advancing in the current child list proves the order without looking up both
+        /// sibling indices for each pair. Nothing is retained across calls.
+        /// </summary>
+        /// <returns>The first index that still needs the full depth and hierarchy comparison.</returns>
+        int OrderedSiblingPrefix() {
+            if (Items.Count < 3 || Items[0] == null) {
+                return 1;
+            }
+
+            Entity first = Items[0].Parent;
+            if (first == null || first.Parent == null) {
+                return 1;
+            }
+
+            Entity parent = first.Parent;
+            List<Entity> siblings = parent.Children;
+            int sibling = -1;
+            Real depth = first.Position.Z;
+            for (int index = 1; index < Items.Count; index++) {
+                IDrawable2D drawable = Items[index];
+                if (drawable == null) {
+                    return index;
+                }
+                Entity current = drawable.Parent;
+                Entity previous = Items[index - 1].Parent;
+                if (current == null || !ReferenceEquals(current.Parent, parent) || ReferenceEquals(current, previous)) {
+                    return index;
+                }
+
+                Real currentDepth = current.Position.Z;
+                int order = currentDepth.CompareTo(depth);
+                if (order < 0) {
+                    return index;
+                } else if (order > 0) {
+                    sibling = -1;
+                } else {
+                    if (sibling < 0) {
+                        sibling = siblings.IndexOf(previous);
+                        if (sibling < 0) {
+                            return index;
+                        }
+                    }
+                    sibling++;
+                    while (sibling < siblings.Count && !ReferenceEquals(siblings[sibling], current)) {
+                        sibling++;
+                    }
+                    if (sibling == siblings.Count) {
+                        return index;
+                    }
+                }
+                depth = currentDepth;
+            }
+            return Items.Count;
+        }
+
+        /// <summary>
         /// Refreshes stable depth/hierarchy order before consumption, including transform-only changes.
         /// </summary>
         void SortByCurrentDepth() {
             bool changed = false;
-            for (int index = 1; index < Items.Count; index++) {
+            for (int index = OrderedSiblingPrefix(); index < Items.Count; index++) {
                 IDrawable2D candidate = Items[index];
                 int insertionIndex = index;
                 while (insertionIndex > 0 && RenderDepthOrder2D.CompareDrawables(candidate, Items[insertionIndex - 1]) < 0) {
