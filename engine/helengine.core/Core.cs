@@ -87,8 +87,10 @@ namespace helengine {
         [NativeOwnedMember] ImageDecodeService ImagesValue;
 
         /// <summary>
+#if !HELENGINE_RUNTIME_NO_PAINTING
         /// Initializes a new core instance with default initialization options.
         /// </summary>
+#endif
         public Core() : this(new CoreInitializationOptions()) { }
 
         /// <summary>
@@ -161,9 +163,11 @@ namespace helengine {
         /// <summary>Gets bounded asynchronous runtime image decoding independently from packaged assets and files.</summary>
         public ImageDecodeService Images => ImagesValue;
         /// <summary>Gets the optional borrowed native keyboard/input backend; unsupported hosts retain legacy input.</summary>
+#if !HELENGINE_RUNTIME_NO_PAINTING
         [NativeBorrowedReturn]
         public ITextEntryBackend TextEntry => InitializationOptions.TextEntryBackend;
         /// <summary>Gets optional borrowed native UI environment facts refreshed by the host before each update.</summary>
+#endif
         [NativeBorrowedReturn]
         public IUiEnvironmentBackend UiEnvironment => InitializationOptions.UiEnvironmentBackend;
 
@@ -686,8 +690,10 @@ namespace helengine {
                 throw new InvalidOperationException("Core entity factory creation must return one factory instance.");
             }
 
+#if !HELENGINE_RUNTIME_NO_PAINTING
             ContentManager contentManager = GetContentManager();
             options.AssetContentManagerConfigurator?.Configure(contentManager, RenderManager2D);
+#endif
             RuntimeContentManagerConfiguration.ConfigureSharedAssetContentManager(contentManager, RenderManager2D);
             SceneAssetReferenceResolver = new RuntimeSceneAssetReferenceResolver(this, contentManager, options.PackagedAssetPathPolicy);
             SceneRuntimeComponentRegistry = RuntimeComponentRegistry.CreateDefault(options.RuntimeComponentDeserializerFactory);
@@ -1015,7 +1021,9 @@ namespace helengine {
         /// <returns>Measured draw duration in milliseconds.</returns>
         protected virtual double MeasureRenderManager3DDrawMilliseconds() {
             if (RenderManager3D == null) {
+#if !HELENGINE_RUNTIME_NO_PAINTING
                 return 0d;
+#endif
             }
 
             DrawStopwatchValue.Restart();

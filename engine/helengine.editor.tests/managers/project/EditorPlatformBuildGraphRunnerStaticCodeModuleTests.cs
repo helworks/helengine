@@ -160,7 +160,8 @@ public sealed class EditorPlatformBuildGraphRunnerStaticCodeModuleTests : IDispo
             string codegenToolPath,
             IReadOnlyList<string> generatedCoreProjectPaths,
             IReadOnlyList<string> additionalPreprocessorSymbols,
-            CancellationToken cancellationToken) {
+            CancellationToken cancellationToken,
+            string cacheRootPath = null) {
             Directory.CreateDirectory(generatedCoreRootPath);
         }
     }

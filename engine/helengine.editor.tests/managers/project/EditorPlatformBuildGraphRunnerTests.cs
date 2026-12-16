@@ -2354,7 +2354,8 @@ public class EditorPlatformBuildGraphRunnerTests : IDisposable {
             string codegenToolPath,
             IReadOnlyList<string> generatedCoreProjectPaths,
             IReadOnlyList<string> additionalPreprocessorSymbols,
-            CancellationToken cancellationToken) {
+            CancellationToken cancellationToken,
+            string cacheRootPath = null) {
             GeneratedCoreProjectPaths = generatedCoreProjectPaths;
             AdditionalPreprocessorSymbols = additionalPreprocessorSymbols;
             CodegenToolPath = codegenToolPath;

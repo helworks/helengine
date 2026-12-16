@@ -34,6 +34,7 @@ namespace helengine.editor {
         /// <param name="generatedCoreRootPath">Absolute output root for the fresh generated-core tree.</param>
         /// <param name="additionalPreprocessorSymbols">Scene-derived and platform-derived preprocessor symbols that should be forwarded to code generation.</param>
         /// <param name="cancellationToken">Cancellation token that can stop regeneration cooperatively.</param>
+        /// <param name="cacheRootPath">Optional persistent profile cache outside the resettable generated tree.</param>
         public virtual void Regenerate(
             PlatformDefinition platformDefinition,
             PlatformCodegenProfileDefinition codegenProfile,
@@ -42,7 +43,8 @@ namespace helengine.editor {
             string codegenToolPath,
             IReadOnlyList<string> generatedCoreProjectPaths,
             IReadOnlyList<string> additionalPreprocessorSymbols,
-            CancellationToken cancellationToken) {
+            CancellationToken cancellationToken,
+            string cacheRootPath = null) {
             if (platformDefinition == null) {
                 throw new ArgumentNullException(nameof(platformDefinition));
             }
@@ -104,6 +106,40 @@ namespace helengine.editor {
             }
             if (!File.Exists(fullCodegenToolPath)) {
                 throw new FileNotFoundException($"Could not find the bundled csharpcodegen executable at '{fullCodegenToolPath}'.", fullCodegenToolPath);
+            }
+            using EditorGeneratedCoreCache cache = string.IsNullOrWhiteSpace(cacheRootPath)
+                ? null : new EditorGeneratedCoreCache(cacheRootPath, cancellationToken);
+            List<string> cacheProjects = new() { helengineCoreProjectPath, helengineInputProjectPath };
+            if (shouldRegenerateShaderProject) { cacheProjects.Add(helengineShaderProjectPath); }
+            if (shouldRegeneratePhysics3DProject) { cacheProjects.Add(helengineHelPhysicsProjectPath); }
+            List<string> cacheArguments = new();
+            if (cache != null) {
+                int builtInCount = cacheProjects.Count;
+                foreach (string path in generatedCoreProjectPaths) {
+                    if (string.IsNullOrWhiteSpace(path)) {
+                        throw new InvalidOperationException("Generated-core project paths must not contain empty entries.");
+                    }
+                    cacheProjects.Add(Path.GetFullPath(path));
+                }
+                IReadOnlyList<string> cacheSymbols = CombineAdditionalPreprocessorSymbols(
+                    ResolvePortableInputPreprocessorSymbols(platformDefinition), additionalPreprocessorSymbols);
+                // Conversion reports and handoff files may contain absolute generated-core paths.
+                for (int index = 0; index < cacheProjects.Count; index++) {
+                    cacheArguments.AddRange(BuildArguments(cacheProjects[index], generatedCoreOutputRoot,
+                        platformDefinition, codegenProfile, selectedCodegenOptionValues, cacheSymbols, index >= builtInCount));
+                }
+            }
+            string cacheKey = cache == null ? null : ComputeCacheKey(platformDefinition.PlatformId, fullCodegenToolPath,
+                cacheProjects, cacheArguments, regenerationLogPath, cancellationToken);
+            if (cacheKey != null && cache.TryRestore(cacheKey, generatedCoreOutputRoot)) {
+                AppendRegenerationLog(regenerationLogPath, "engine-cache-hit " + cacheKey);
+                Console.WriteLine("[codegen] engine-cache-hit");
+                return;
+            }
+            if (cache != null) {
+                string reason = cacheKey == null ? "unsupported-inputs" : cache.MissReason;
+                AppendRegenerationLog(regenerationLogPath, "engine-cache-miss " + reason);
+                Console.WriteLine("[codegen] engine-cache-miss " + reason);
             }
             if (Directory.Exists(generatedCoreOutputRoot)) {
                 Directory.Delete(generatedCoreOutputRoot, true);
@@ -214,6 +250,18 @@ namespace helengine.editor {
                 AppendRegenerationLog(regenerationLogPath, "unity-translation-unit-start");
                 WriteGeneratedCoreTranslationUnit(generatedCoreOutputRoot);
                 AppendRegenerationLog(regenerationLogPath, "unity-translation-unit-complete");
+                if (cacheKey != null) {
+                    string completedKey = ComputeCacheKey(platformDefinition.PlatformId, fullCodegenToolPath,
+                        cacheProjects, cacheArguments, regenerationLogPath, cancellationToken);
+                    if (completedKey == cacheKey) {
+                        cache.Store(cacheKey, generatedCoreOutputRoot);
+                        AppendRegenerationLog(regenerationLogPath, "engine-cache-published " + cacheKey);
+                        Console.WriteLine("[codegen] engine-cache-published");
+                    } else {
+                        AppendRegenerationLog(regenerationLogPath, "engine-cache-not-published inputs-changed");
+                        Console.WriteLine("[codegen] engine-cache-not-published: inputs changed during generation");
+                    }
+                }
             } catch (Exception ex) {
                 regenerationException = ex;
                 AppendRegenerationLog(regenerationLogPath, $"regeneration-failed {ex}");
@@ -233,6 +281,17 @@ namespace helengine.editor {
                     }
                     throw;
                 }
+            }
+        }
+
+        /// <summary>Disables optional reuse for inputs whose dependency tree cannot be safely inventoried.</summary>
+        static string ComputeCacheKey(string platformId, string codegenTool, IReadOnlyList<string> projects,
+            IReadOnlyList<string> arguments, string logPath, CancellationToken cancellationToken) {
+            try { return EditorGeneratedCoreCacheInputs.Compute(platformId, codegenTool, projects, arguments, cancellationToken); }
+            catch (NotSupportedException exception) {
+                AppendRegenerationLog(logPath, "engine-cache-disabled " + exception.Message);
+                Console.WriteLine("[codegen] engine-cache-disabled: " + exception.Message);
+                return null;
             }
         }
 
@@ -296,7 +355,8 @@ namespace helengine.editor {
 
             string commandLine = $"{fileName} {string.Join(" ", arguments.Select(QuoteArgument))}";
             AppendRegenerationLog(regenerationLogPath, $"process-command {commandLine}");
-            RunProcess(fileName, arguments, Path.GetDirectoryName(fileName) ?? Directory.GetCurrentDirectory(), projectPath, regenerationLogPath, cancellationToken);
+            RunProcess(fileName, arguments, Path.GetDirectoryName(fileName) ?? Directory.GetCurrentDirectory(),
+                platformDefinition.PlatformId, projectPath, regenerationLogPath, cancellationToken);
         }
 
         /// <summary>
@@ -340,7 +400,7 @@ namespace helengine.editor {
                 }
 
                 string projectOutputRoot = Path.Combine(externalProjectsOutputRoot, index.ToString("D2"));
-                RestoreRuntimeProject(projectPath, regenerationLogPath, cancellationToken);
+                RestoreRuntimeProject(projectPath, platformDefinition.PlatformId, regenerationLogPath, cancellationToken);
                 RegenerateProject(
                     fileName,
                     projectPath,
@@ -594,9 +654,10 @@ namespace helengine.editor {
         /// Refreshes one external runtime project's conditional reference graph before Roslyn opens it, replacing managed tooling restore metadata in the same output.
         /// </summary>
         /// <param name="projectPath">Absolute existing managed project selected by the platform's generated-core project list.</param>
+        /// <param name="platformId">Build target whose session environment also applies to restore.</param>
         /// <param name="regenerationLogPath">Existing build log receiving the actual restore command and SDK diagnostics.</param>
         /// <param name="cancellationToken">Cancellation that stops the owned SDK child before conversion continues.</param>
-        static void RestoreRuntimeProject(string projectPath, string regenerationLogPath, CancellationToken cancellationToken) {
+        static void RestoreRuntimeProject(string projectPath, string platformId, string regenerationLogPath, CancellationToken cancellationToken) {
             if (!Path.IsPathFullyQualified(projectPath)) {
                 throw new ArgumentException("Native runtime restore requires an absolute managed project path.", nameof(projectPath));
             }
@@ -604,7 +665,7 @@ namespace helengine.editor {
                 ?? throw new InvalidOperationException("Native runtime restore requires the managed project's directory.");
             List<string> arguments = ["restore", projectPath, "--force-evaluate", "-p:HelEngineNativeRuntime=true", "--verbosity", "quiet"];
             AppendRegenerationLog(regenerationLogPath, "runtime-restore dotnet " + string.Join(" ", arguments.Select(QuoteArgument)));
-            RunProcess("dotnet", arguments, directory, projectPath, regenerationLogPath, cancellationToken);
+            RunProcess("dotnet", arguments, directory, platformId, projectPath, regenerationLogPath, cancellationToken);
         }
 
         /// <summary>
@@ -613,6 +674,7 @@ namespace helengine.editor {
         /// <param name="fileName">Executable path.</param>
         /// <param name="arguments">Process arguments.</param>
         /// <param name="workingDirectory">Current working directory for the process.</param>
+        /// <param name="platformId">Target selecting the same child environment as the generated-core fingerprint.</param>
         /// <param name="projectPath">Absolute path of the project being converted by the launched codegen process.</param>
         /// <param name="regenerationLogPath">Absolute path of the persistent regeneration log for the active build.</param>
         /// <param name="cancellationToken">Cancellation token that can stop the process wait loop.</param>
@@ -620,6 +682,7 @@ namespace helengine.editor {
             string fileName,
             IReadOnlyList<string> arguments,
             string workingDirectory,
+            string platformId,
             string projectPath,
             string regenerationLogPath,
             CancellationToken cancellationToken) {
@@ -632,8 +695,14 @@ namespace helengine.editor {
                 UseShellExecute = false,
                 CreateNoWindow = true
             };
+            EditorGeneratedCoreCacheInputs.PrepareEnvironment(platformId, startInfo.Environment);
             // Generated players consume runtime sources from each existing project; tooling-only references remain managed.
             startInfo.Environment["HelEngineNativeRuntime"] = "true";
+            // Exclude the optional painting dependency from the MSBuild graph as well as the portable sources.
+            if (arguments.Any(argument => argument.StartsWith("additional-preprocessor-symbols=", StringComparison.Ordinal)
+                && argument.Substring("additional-preprocessor-symbols=".Length).Split(';').Contains("HELENGINE_RUNTIME_NO_PAINTING"))) {
+                startInfo.Environment["HelEngineOmitPainting"] = "true";
+            }
             for (int index = 0; index < arguments.Count; index++) {
                 startInfo.ArgumentList.Add(arguments[index]);
             }

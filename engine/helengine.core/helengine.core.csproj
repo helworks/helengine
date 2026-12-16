@@ -4,6 +4,7 @@
     <TargetFramework>net9.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>disable</Nullable>
+    <DefineConstants Condition="'$(HelEngineOmitPainting)' == 'true'">$(DefineConstants);HELENGINE_RUNTIME_NO_PAINTING</DefineConstants>
     <DefineConstants Condition="'$(CookedViewportLayout)' == 'true'">$(DefineConstants);HELENGINE_RUNTIME_COOKED_VIEWPORT_LAYOUT</DefineConstants>
   </PropertyGroup>
 
@@ -14,7 +15,8 @@
 
   <ItemGroup>
     <ProjectReference Include="..\helengine.nativeownership\helengine.nativeownership.csproj" />
-    <ProjectReference Include="..\helengine.painting\helengine.painting.csproj" />
+    <ProjectReference Include="..\helengine.painting\helengine.painting.csproj" Condition="'$(HelEngineOmitPainting)' != 'true'" />
+    <Compile Remove="painting/**/*.cs" Condition="'$(HelEngineOmitPainting)' == 'true'" />
   </ItemGroup>
   <Import Project="..\..\build\NumericPrecision.targets" />
 

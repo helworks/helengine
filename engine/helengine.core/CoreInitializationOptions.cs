@@ -13,8 +13,10 @@ namespace helengine {
         public IUserFileBackend UserFileBackend { get; set; }
         /// <summary>Optional host-owned transactional user document writer, borrowed independently from read-only storage.</summary>
         public IUserFileWriteBackend UserFileWriteBackend { get; set; }
+#if !HELENGINE_RUNTIME_NO_PAINTING
         /// <summary>Optional host-owned factory creating same-device painting resources for portable PaintSession consumers.</summary>
         public IPaintSurfaceFactory PaintSurfaceFactory { get; set; }
+#endif
 
         /// <summary>
         /// Gets or sets the content stream source used by the core-owned content manager.

@@ -720,7 +720,9 @@ namespace helengine.editor {
                 CodegenToolProvider.Resolve(),
                 PlatformDescriptor.GeneratedCoreProjectPaths,
                 additionalPreprocessorSymbols,
-                CancellationToken.None);
+                CancellationToken.None,
+                string.IsNullOrWhiteSpace(workspace.NativeObjectCacheRootPath) ? null
+                    : Path.Combine(Path.GetDirectoryName(workspace.NativeObjectCacheRootPath), "engine-codegen"));
         }
 
         /// <summary>

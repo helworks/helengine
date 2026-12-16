@@ -147,7 +147,11 @@ namespace helengine {
                                 if (pages[index] != 0) { NativeOwnership.Release(ref pages); throw new InvalidOperationException("Paged 3D text requires an AtlasMaterial template."); }
                             }
                         }
+#if HELENGINE_CODEGEN_FATAL_ONLY
+                        replacement = renderer.BuildModelFromRaw(geometry);
+#else
                         try { replacement = renderer.BuildModelFromRaw(geometry); } catch { NativeOwnership.Release(ref pages); throw; }
+#endif
                         if (replacement == null) { NativeOwnership.Release(ref pages); throw new InvalidOperationException("The 3D renderer returned no model for text geometry."); }
                     }
                 }

@@ -22,7 +22,9 @@ namespace helengine {
         [NativeOwnedReturn]
         public static TextMeshPageBindings Create(FontAsset font, RuntimeMaterial template, int[] pageIndices) {
             TextMeshPageBindings bindings = new TextMeshPageBindings(font, pageIndices.Length);
+#if !HELENGINE_CODEGEN_FATAL_ONLY
             try {
+#endif
                 for (int index = 0; index < pageIndices.Length; index++) {
                     RuntimeTexture texture = font.RetainPageTexture(pageIndices[index]);
                     bindings.Pages[index] = pageIndices[index]; bindings.RetainedCount++;
@@ -31,9 +33,11 @@ namespace helengine {
                     bindings.MaterialSlots[index] = material; bindings.MaterialSlots[index].SetPrimaryTexture(texture);
                 }
                 return bindings;
+#if !HELENGINE_CODEGEN_FATAL_ONLY
             } catch {
                 NativeOwnership.DisposeAndDelete(bindings); throw;
             }
+#endif
         }
         /// <summary>Destroys local material instances before releasing pins that may immediately evict their borrowed textures.</summary>
         public void Dispose() {
