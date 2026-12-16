@@ -175,7 +175,7 @@ namespace helengine {
         }
 
         /// <summary>
-        /// Checks the already ordered prefix of a group of sibling drawables. At equal depth,
+        /// Checks the already ordered prefix across depth changes and hierarchy branches. At equal depth,
         /// advancing in the current child list proves the order without looking up both
         /// sibling indices for each pair. Nothing is retained across calls.
         /// </summary>
@@ -186,12 +186,10 @@ namespace helengine {
             }
 
             Entity first = Items[0].Parent;
-            if (first == null || first.Parent == null) {
+            if (first == null) {
                 return 1;
             }
 
-            Entity parent = first.Parent;
-            List<Entity> siblings = parent.Children;
             int sibling = -1;
             Real depth = first.Position.Z;
             for (int index = 1; index < Items.Count; index++) {
@@ -200,8 +198,7 @@ namespace helengine {
                     return index;
                 }
                 Entity current = drawable.Parent;
-                Entity previous = Items[index - 1].Parent;
-                if (current == null || !ReferenceEquals(current.Parent, parent) || ReferenceEquals(current, previous)) {
+                if (current == null) {
                     return index;
                 }
 
@@ -212,17 +209,31 @@ namespace helengine {
                 } else if (order > 0) {
                     sibling = -1;
                 } else {
+                    Entity previous = Items[index - 1].Parent;
+                    if (previous == null || ReferenceEquals(current, previous)) {
+                        return index;
+                    }
+                    Entity parent = current.Parent;
+                    if (parent == null || !ReferenceEquals(parent, previous.Parent)) {
+                        if (RenderDepthOrder2D.CompareHierarchy(current, previous) < 0) {
+                            return index;
+                        }
+                        sibling = -1;
+                        continue;
+                    }
+                    List<Entity> siblings = parent.Children;
                     if (sibling < 0) {
                         sibling = siblings.IndexOf(previous);
                         if (sibling < 0) {
                             return index;
                         }
                     }
+                    int siblingCount = siblings.Count;
                     sibling++;
-                    while (sibling < siblings.Count && !ReferenceEquals(siblings[sibling], current)) {
+                    while (sibling < siblingCount && !ReferenceEquals(siblings[sibling], current)) {
                         sibling++;
                     }
-                    if (sibling == siblings.Count) {
+                    if (sibling == siblingCount) {
                         return index;
                     }
                 }
