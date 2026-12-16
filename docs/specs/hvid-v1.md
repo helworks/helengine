@@ -4,7 +4,7 @@ The file is a stream of independent, time-stamped pictures with adjacent audio. 
 
 ## Header
 
-The fixed part is 96 bytes. Zero-fill through the first alignment boundary A. The PS1 profile uses A = 2048. Other profiles may define a different power of two at least 96, subject to reader support. The PS1 and its reference reader currently require 2048.
+The fixed part is 96 bytes. Zero-fill through the first alignment boundary A. The PS1 profile uses A = 2048. Other profiles may define a different power of two at least 96, subject to reader support. The N64 profile uses A = 128. Each reader checks its own platform profile.
 
 | Offset | Encoding | Meaning |
 |---:|---|---|
@@ -38,17 +38,27 @@ Each of F packets starts at a multiple of A and contains one frame. No holes occ
 | 0 | char[4] | FRM1 |
 | 4 | u32 | i |
 | 8 | u32 | PTS(i) = floor(i × R × D / N) |
-| 12 | u32 | First audio sample S(i) = 28 × floor(PTS(i) / 28) |
+| 12 | u32 | First audio sample S(i) as defined by the codec profile |
 | 16, 20 | u32 each | Audio and video payload lengths, a and v |
 | 24 | u32 | A × ceil((32 + a + v) / A) |
 | 28 | u32 | CRC of the first 28 header bytes followed by audio and video, excluding CRC and padding |
-| 32 | a bytes | SPUA audio |
-| 32 + a | v bytes | BSV2 image |
+| 32 | a bytes | Encoded audio samples |
+| 32 + a | v bytes | One independently decodable picture |
 | 32 + a + v | variable | Zero padding up to the declared packet size |
 
-For the last packet use S(F) = 28 × ceil(duration / 28). The audio length is exactly 16 × (S(i+1) − S(i)) / 28. Trim decoded audio to duration. The end of the last packet is the index start. The index contains one 16-byte record for every frame numbered 0, 15, 30 and so on. Each record contains frame number u32, PTS u32 and packet offset u64. No footer or trailing bytes are allowed. On seek, validate index CRC and entry bounds, then scan from the preceding entry to the requested picture. No earlier pictures need decoding. The PS1 starts sound at the selected packet's first ADPCM block, up to 27 samples before the picture.
+The profile specifies S(F) and the audio length for every packet. Trim decoded audio to duration. The end of the last packet is the index start. The index contains one 16-byte record for every frame numbered 0, 15, 30 and so on. Each record contains frame number u32, PTS u32 and packet offset u64. No footer or trailing bytes are allowed. On seek, validate index CRC and entry bounds, then scan from the preceding entry to the requested picture. No earlier pictures need decoding. The PS1 starts sound at the selected packet's first ADPCM block, up to 27 samples before the picture.
+
+## Nintendo 64 playback profile
+
+The N64 uses the same v1 header, FRM1 packet grammar, CRCs and seek table. The alignment is 128 bytes. Packets including padding can occupy at most 16 KiB. File length fits a signed 32-bit DragonFS offset. Unused cartridge slot capacity lies outside the HVID length.
+
+* MPG1 stores MPEG-1 video at 256 × 144, 16:9, 24/1 fps. Each packet starts a new sequence with exactly one I picture. The encoder disables B pictures and uses a GOP length of one.
+* S16B stores mono signed 16-bit PCM at 22050 Hz in big-endian sample order. Container integers remain little-endian. S(i) = PTS(i) and S(F) = duration. Each audio payload holds 2 × (S(i+1) − S(i)) bytes, with sample boundaries calculated from the absolute frame number.
+* The Helengine N64 backend checks the immutable ROM stream before starting the audio clock. Two independent read cursors present the packet payloads to the libdragon MPEG-1 decoder and mixer, each using a 16 KiB buffer. The mixer receives a synthesized WAV64 header. Only the HVID is stored in the cartridge slot.
 
 ## PS1 playback profile
+
+For SPUA use S(i) = 28 × floor(PTS(i) / 28) and S(F) = 28 × ceil(duration / 28). The audio length is exactly 16 × (S(i+1) − S(i)) / 28.
 
 * BSV2 uses a PS1 BS v2 header of four u16 values. These give the DMA word count rounded to 32 words, 0x3800, quantizer 1 through 63 and version 2. Run-level count includes DMA padding, computed from six complete blocks per 16×16 macroblock. Macroblocks advance vertically first. The MSB-first codes occupy little-endian 16-bit words. Keep the 10-bit 0x1ff terminal marker and round to a halfword. Exclude fixed SBS slot padding. Use standard PS1 quantization and IDCT tables. A host verifier walks each coefficient and end marker before publication.
 * SPUA is mono 22050 Hz, four bits per sample. Each block has 16 bytes and represents 28 samples. Predictor 0 starts every packet. Only filters 0 through 4, shifts 0 through 12 and zero flags are accepted. The PS1 supplies circular playback flags while uploading to SPU RAM. No loop address from the file reaches hardware.

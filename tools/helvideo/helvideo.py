@@ -12,7 +12,6 @@ import struct
 import subprocess
 import sys
 import time
-import zlib
 
 import hvid_format as hvid
 from spu import encode_spu_packet
@@ -41,11 +40,36 @@ def sector_limit(fps):
     return min(10, int(Fraction(150, 1) / fps))
 
 
+def n64_profile():
+    """Load the console-owned profile only when this backend is requested."""
+    directory = Path(__file__).resolve().parents[3] / "helengine-n64/tools/harness"
+    sys.path.insert(0, str(directory))
+    try:
+        import n64_movie
+        return n64_movie
+    except ImportError as error:
+        raise ValueError("The helengine-n64 HVID profile is unavailable") from error
+    finally:
+        sys.path.pop(0)
+
+
 def encode(args):
     """Normalize video with letterboxing, encode BS v2 and mux independently seekable audio packets."""
     source, output = Path(args.input).resolve(), Path(args.output).resolve()
     if source == output or not source.is_file():
         raise ValueError("Input must exist and differ from output")
+    if getattr(args, "platform", "ps1") == "n64":
+        if args.max_sectors is not None or args.psxavenc or args.quality is not None:
+            raise ValueError("PS1 sector, encoder and quality options cannot configure N64")
+        return n64_profile().encode_file(source, output, args.size or "256x144", args.fps or "24",
+                                         args.audio_mix, executable(args.ffmpeg, "ffmpeg"),
+                                         executable(args.ffprobe, "ffprobe"))
+    if args.size is None:
+        args.size = "256x192"
+    if args.fps is None:
+        args.fps = "15"
+    if args.quality is None:
+        args.quality = 75
     try:
         fps = Fraction(args.fps)
     except (ValueError, ZeroDivisionError) as error:
@@ -103,7 +127,11 @@ def encode(args):
             raise ValueError("Duration exceeds HVID v1 sample counter")
         padded_samples = hvid.align(duration_samples, 28)
         if any(stream["codec_type"] == "audio" for stream in probe["streams"]):
-            run([ffmpeg, "-v", "error", "-y", "-i", source, "-map", "0:a:0", "-vn", "-ac", "1", "-ar", hvid.SAMPLE_RATE, "-af", f"aresample={hvid.SAMPLE_RATE},apad,atrim=end_sample={padded_samples}", "-f", "s16le", audio_path])
+            mix = getattr(args, "audio_mix", None)
+            filters = f"aresample={hvid.SAMPLE_RATE},apad,atrim=end_sample={padded_samples}"
+            selection = (["-filter_complex", mix + ";[m]" + filters + "[hvid_audio]", "-map", "[hvid_audio]"]
+                         if mix else ["-map", "0:a:0", "-af", filters])
+            run([ffmpeg, "-v", "error", "-y", "-i", source, *selection, "-vn", "-ac", "1", "-ar", hvid.SAMPLE_RATE, "-f", "s16le", audio_path])
         else:
             run([ffmpeg, "-v", "error", "-y", "-f", "lavfi", "-i", f"anullsrc=r={hvid.SAMPLE_RATE}:cl=mono", "-af", f"atrim=end_sample={padded_samples}", "-f", "s16le", audio_path])
         # Reserve the worst whole-block audio span, including final rounding, before video allocation.
@@ -126,7 +154,6 @@ def encode(args):
         with pending.open("w+b") as destination, audio_path.open("rb") as pcm, bs_path.open("rb") as bs:
             destination.write(bytes(hvid.ALIGNMENT))
             for frame in range(frames):
-                timestamp = hvid.pts(frame, header)
                 first = hvid.first_audio_sample(frame, header)
                 end = hvid.first_audio_sample(frame + 1, header) if frame + 1 < frames else padded_samples
                 raw_pcm = pcm.read((end - first) * 2)
@@ -140,25 +167,9 @@ def encode(args):
                 if sbs_frame[-1]:
                     raise ValueError("SBS allocation guard contains unexpected encoded data")
                 encoded_video = compact_frame(sbs_frame[:-1], width, height, normalize_count=True)
-                total = hvid.align(hvid.PACKET.size + len(audio) + len(encoded_video))
-                if total > limit * hvid.ALIGNMENT:
+                if hvid.write_packet(destination, header, entries, frame, first, audio, encoded_video) > limit * hvid.ALIGNMENT:
                     raise ValueError("Packet exceeds configured CD sector ceiling")
-                offset = destination.tell()
-                if frame % 15 == 0:
-                    entries.append(hvid.INDEX.pack(frame, timestamp, offset))
-                raw = hvid.PACKET.pack(b"FRM1", frame, timestamp, first, len(audio), len(encoded_video), total, 0)
-                destination.write(raw[:28] + struct.pack("<I", zlib.crc32(raw[:28] + audio + encoded_video)))
-                destination.write(audio)
-                destination.write(encoded_video)
-                destination.write(bytes(total - hvid.PACKET.size - len(audio) - len(encoded_video)))
-                header["max_packet_bytes"] = max(header["max_packet_bytes"], total)
-            header["index_offset"] = destination.tell()
-            index = b"".join(entries)
-            header["index_crc32"] = zlib.crc32(index)
-            destination.write(index)
-            header["file_size"] = destination.tell()
-            destination.seek(0)
-            destination.write(hvid.pack_header(header))
+            hvid.finalize(destination, header, entries)
         summary = hvid.verify(pending)
         # Include header, index and padding in the sustained 2x-CD throughput check.
         if summary["average_sectors_per_second"] > 150:
@@ -174,7 +185,7 @@ def benchmark(args):
         raise ValueError("Iterations must be positive")
     started = time.perf_counter()
     for _ in range(args.iterations):
-        summary = hvid.verify(args.input)
+        summary = hvid.verify(args.input, n64_profile() if getattr(args, "platform", "ps1") == "n64" else None)
     elapsed = time.perf_counter() - started
     return dict(iterations=args.iterations, seconds=elapsed, verified_megabytes_per_second=summary["file_size"] * args.iterations / elapsed / 1_000_000, verified_frames_per_second=summary["frame_count"] * args.iterations / elapsed, stream=summary)
 
@@ -183,22 +194,25 @@ def main(argv=None):
     """Dispatch the standalone encoder CLI and return a conventional exit status."""
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
-    encoder = commands.add_parser("encode", help="Encode PS1 BS v2 + mono SPU ADPCM")
+    encoder = commands.add_parser("encode", help="Encode a platform-specific HVID file")
     encoder.add_argument("input")
     encoder.add_argument("output")
-    encoder.add_argument("--platform", choices=("ps1",), default="ps1")
-    encoder.add_argument("--size", default="256x192")
-    encoder.add_argument("--fps", default="15")
-    encoder.add_argument("--quality", type=int, default=75, help="1..100: percentage of available BS v2 byte budget")
+    encoder.add_argument("--platform", choices=("ps1", "n64"), default="ps1")
+    encoder.add_argument("--size")
+    encoder.add_argument("--fps")
+    encoder.add_argument("--quality", type=int, help="1..100: percentage of available BS v2 byte budget")
     encoder.add_argument("--max-sectors", type=int, help="Packet ceiling including header, audio, video and padding")
+    encoder.add_argument("--audio-mix", help="FFmpeg audio filter graph with a single [m] output")
     encoder.add_argument("--ffmpeg")
     encoder.add_argument("--ffprobe")
     encoder.add_argument("--psxavenc")
     for name in ("inspect", "verify"):
         child = commands.add_parser(name, help="Validate container and print measured metadata")
         child.add_argument("input")
+        child.add_argument("--platform", choices=("ps1", "n64"), default="ps1")
     bench = commands.add_parser("benchmark", help="Measure verified frame and byte throughput")
     bench.add_argument("input")
+    bench.add_argument("--platform", choices=("ps1", "n64"), default="ps1")
     bench.add_argument("--iterations", type=int, default=3)
     decoder = commands.add_parser("decode", help="Decode to MP4 or lossless Matroska")
     decoder.add_argument("input")
@@ -213,10 +227,10 @@ def main(argv=None):
             from decode import decode
             result = decode(args.input, args.output)
         else:
-            result = hvid.verify(args.input)
+            result = hvid.verify(args.input, n64_profile() if args.platform == "n64" else None)
         print(json.dumps(result, indent=2, ensure_ascii=False))
         return 0
-    except (OSError, ValueError, RuntimeError) as error:
+    except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError) as error:
         print(f"helvideo: {error}", file=sys.stderr)
         return 1
 
