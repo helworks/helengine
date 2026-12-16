@@ -81,16 +81,16 @@ namespace helengine {
         [NativeOwnedMember] RuntimeProfilingSession ProfilingSessionValue;
         /// <summary>Owns the optional transactional document service while borrowing its host backend.</summary>
         [NativeOwnedMember] UserFileWriteService UserFileWritesValue;
+#if !HELENGINE_RUNTIME_NO_PAINTING
         /// <summary>Owns optional painting service registration while the host retains factory and device resources.</summary>
         [NativeOwnedMember] PaintSurfaceService PaintingValue;
+#endif
         /// <summary>Owns the portable facade while borrowing the host image decoder.</summary>
         [NativeOwnedMember] ImageDecodeService ImagesValue;
 
         /// <summary>
-#if !HELENGINE_RUNTIME_NO_PAINTING
         /// Initializes a new core instance with default initialization options.
         /// </summary>
-#endif
         public Core() : this(new CoreInitializationOptions()) { }
 
         /// <summary>
@@ -157,17 +157,17 @@ namespace helengine {
         /// <summary>Gets optional transactional user document writing; unsupported hosts explicitly report unavailable.</summary>
         [NativeBorrowedReturn]
         public UserFileWriteService UserFileWrites => UserFileWritesValue;
+#if !HELENGINE_RUNTIME_NO_PAINTING
         /// <summary>Gets the optional same-device painting resource service used by portable painting sessions.</summary>
         [NativeBorrowedReturn]
         public PaintSurfaceService Painting => PaintingValue;
+#endif
         /// <summary>Gets bounded asynchronous runtime image decoding independently from packaged assets and files.</summary>
         public ImageDecodeService Images => ImagesValue;
         /// <summary>Gets the optional borrowed native keyboard/input backend; unsupported hosts retain legacy input.</summary>
-#if !HELENGINE_RUNTIME_NO_PAINTING
         [NativeBorrowedReturn]
         public ITextEntryBackend TextEntry => InitializationOptions.TextEntryBackend;
         /// <summary>Gets optional borrowed native UI environment facts refreshed by the host before each update.</summary>
-#endif
         [NativeBorrowedReturn]
         public IUiEnvironmentBackend UiEnvironment => InitializationOptions.UiEnvironmentBackend;
 
@@ -676,8 +676,10 @@ namespace helengine {
             ProfilingSessionValue = new RuntimeProfilingSession(UserFilesValue);
             NativeOwnership.Release(ref UserFileWritesValue);
             UserFileWritesValue = new UserFileWriteService(options.UserFileWriteBackend);
+#if !HELENGINE_RUNTIME_NO_PAINTING
             NativeOwnership.Release(ref PaintingValue);
             PaintingValue = new PaintSurfaceService(options.PaintSurfaceFactory);
+#endif
             NativeOwnership.Release(ref ImagesValue);
             ImagesValue = new ImageDecodeService(options.ImageDecodeBackend);
             PhysicsSchedulerValue = CreatePhysicsScheduler(options);
@@ -690,10 +692,8 @@ namespace helengine {
                 throw new InvalidOperationException("Core entity factory creation must return one factory instance.");
             }
 
-#if !HELENGINE_RUNTIME_NO_PAINTING
             ContentManager contentManager = GetContentManager();
             options.AssetContentManagerConfigurator?.Configure(contentManager, RenderManager2D);
-#endif
             RuntimeContentManagerConfiguration.ConfigureSharedAssetContentManager(contentManager, RenderManager2D);
             SceneAssetReferenceResolver = new RuntimeSceneAssetReferenceResolver(this, contentManager, options.PackagedAssetPathPolicy);
             SceneRuntimeComponentRegistry = RuntimeComponentRegistry.CreateDefault(options.RuntimeComponentDeserializerFactory);
@@ -989,7 +989,9 @@ namespace helengine {
             NativeOwnership.Release(ref UserFilesValue);
             NativeOwnership.Release(ref ImagesValue);
             NativeOwnership.Release(ref UserFileWritesValue);
+#if !HELENGINE_RUNTIME_NO_PAINTING
             NativeOwnership.Release(ref PaintingValue);
+#endif
             RuntimeDiagnosticsService = null;
         }
 
@@ -1021,9 +1023,7 @@ namespace helengine {
         /// <returns>Measured draw duration in milliseconds.</returns>
         protected virtual double MeasureRenderManager3DDrawMilliseconds() {
             if (RenderManager3D == null) {
-#if !HELENGINE_RUNTIME_NO_PAINTING
                 return 0d;
-#endif
             }
 
             DrawStopwatchValue.Restart();
