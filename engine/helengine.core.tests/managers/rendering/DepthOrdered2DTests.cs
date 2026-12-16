@@ -32,6 +32,98 @@ namespace helengine.core.tests {
             Assert.NotEqual(version, queue.Version);
         }
 
+        /// <summary>Equal-depth scans must follow the live sibling list and restart on a new depth.</summary>
+        [Fact]
+        public void Queue_SiblingRuns_RecheckHierarchyAndDepth() {
+            Entity group = CreateEntity(3);
+            SpriteComponent high = CreateSprite(1);
+            SpriteComponent a = CreateSprite(0);
+            SpriteComponent b = CreateSprite(0);
+            SpriteComponent c = CreateSprite(0);
+            SpriteComponent other = CreateSprite(1);
+            group.AddChild(high.Parent);
+            group.AddChild(a.Parent);
+            group.AddChild(CreateEntity(0));
+            group.AddChild(b.Parent);
+            group.AddChild(c.Parent);
+            group.AddChild(other.Parent);
+            using RenderList2D queue = new RenderList2D(5);
+            queue.Add(a);
+            queue.Add(b);
+            queue.Add(c);
+            queue.Add(high);
+            queue.Add(other);
+
+            int first = queue.Version;
+            Assert.Equal(first, queue.Version);
+            Assert.Same(high, queue[3]);
+            group.Children[3] = c.Parent;
+            group.Children[4] = b.Parent;
+            int second = queue.Version;
+            Assert.NotEqual(first, second);
+            Assert.Same(c, queue[1]);
+            Assert.Same(b, queue[2]);
+            Assert.Equal(second, queue.Version);
+
+            other.Parent.LocalPosition = new float3(0, 0, -1);
+            Assert.Same(other, queue[0]);
+            Assert.NotEqual(second, queue.Version);
+            Assert.Same(high, queue[4]);
+        }
+
+        /// <summary>Mixed parents and components on one entity still use the hierarchy and component tie-breakers.</summary>
+        [Fact]
+        public void Queue_SiblingPrefix_LeavesMixedTailToFullOrdering() {
+            Entity group = CreateEntity(0);
+            SpriteComponent first = CreateSprite(0);
+            SpriteComponent second = CreateSprite(0);
+            SpriteComponent child = CreateSprite(0);
+            SpriteComponent additional = new SpriteComponent();
+            second.Parent.AddComponent(additional);
+            group.AddChild(first.Parent);
+            group.AddChild(second.Parent);
+            first.Parent.AddChild(child.Parent);
+
+            using RenderList2D queue = new RenderList2D(4);
+            queue.Add(first);
+            queue.Add(additional);
+            queue.Add(second);
+            queue.Add(child);
+            Assert.Same(first, queue[0]);
+            Assert.Same(child, queue[1]);
+            Assert.Same(second, queue[2]);
+            Assert.Same(additional, queue[3]);
+        }
+
+        /// <summary>Repeated edits must give the same order as comparing current composed depth and hierarchy directly.</summary>
+        [Fact]
+        public void Queue_RepeatedSiblingEdits_MatchCanonicalOrder() {
+            Entity group = CreateEntity(2);
+            SpriteComponent[] expected = new SpriteComponent[20];
+            using RenderList2D queue = new RenderList2D(expected.Length);
+            for (int i = 0; i < expected.Length; i++) {
+                SpriteComponent sprite = CreateSprite(i / 5);
+                group.AddChild(sprite.Parent);
+                expected[i] = sprite;
+                queue.Add(sprite);
+            }
+
+            for (int step = 0; step < 40; step++) {
+                int a = (step * 7 + 3) % expected.Length;
+                int b = (step * 11 + 1) % expected.Length;
+                Entity saved = group.Children[a];
+                group.Children[a] = group.Children[b];
+                group.Children[b] = saved;
+                saved.LocalPosition = new float3(step, 0, step % 7 - 3);
+                Array.Sort(expected, RenderDepthOrder2D.CompareDrawables);
+                int version = queue.Version;
+                for (int i = 0; i < expected.Length; i++) {
+                    Assert.Same(expected[i], queue[i]);
+                }
+                Assert.Equal(version, queue.Version);
+            }
+        }
+
         /// <summary>Prepared traversal retains the sorted order, rejects stale revisions and stops at a mutation.</summary>
         [Fact]
         public void Queue_PreparedVisit_ChecksRevisionAcrossCallbacks() {
