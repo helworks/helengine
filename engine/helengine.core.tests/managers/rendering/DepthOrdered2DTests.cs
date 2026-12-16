@@ -32,6 +32,32 @@ namespace helengine.core.tests {
             Assert.NotEqual(version, queue.Version);
         }
 
+        /// <summary>Prepared traversal retains the sorted order, rejects stale revisions and stops at a mutation.</summary>
+        [Fact]
+        public void Queue_PreparedVisit_ChecksRevisionAcrossCallbacks() {
+            SpriteComponent front = CreateSprite(5);
+            SpriteComponent back = CreateSprite(-3);
+            using RenderList2D queue = new RenderList2D(2);
+            queue.Add(front);
+            queue.Add(back);
+            int first = queue.Version;
+            PreparedQueueVisitor visitor = new PreparedQueueVisitor();
+            Assert.True(queue.VisitPrepared(visitor, first));
+            Assert.Same(back, visitor.Items[0]);
+            Assert.Same(front, visitor.Items[1]);
+
+            front.Parent.LocalPosition = new float3(0, 0, -8);
+            int second = queue.Version;
+            visitor.Items.Clear();
+            Assert.False(queue.VisitPrepared(visitor, first));
+            Assert.Empty(visitor.Items);
+            visitor.RemoveFrom = queue;
+            Assert.False(queue.VisitPrepared(visitor, second));
+            Assert.Single(visitor.Items);
+            Assert.Same(front, visitor.Items[0]);
+            Assert.Equal(1, queue.Count);
+        }
+
         /// <summary>Equal-depth content follows sibling order even when creation and registration differ.</summary>
         [Fact]
         public void Queue_EqualDepth_FollowsHierarchyAfterReparenting() {

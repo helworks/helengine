@@ -151,6 +151,30 @@ namespace helengine {
         }
 
         /// <summary>
+        /// Visits the order just prepared by Version without sorting it again. Only use this
+        /// inside a read-only draw phase. Depth and hierarchy changes require a fresh Version.
+        /// </summary>
+        /// <param name="visitor">Consumer of each drawable in the prepared order.</param>
+        /// <param name="version">Revision returned by Version before starting the draw phase.</param>
+        /// <returns>False if the queue changed before or during traversal.</returns>
+        public bool VisitPrepared(IRenderVisitor2D visitor, int version) {
+            if (visitor == null) {
+                throw new ArgumentNullException(nameof(visitor));
+            }
+            if (version != VersionValue) {
+                return false;
+            }
+
+            for (int i = 0; i < Items.Count; i++) {
+                visitor.Visit(Items[i]);
+                if (version != VersionValue) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        /// <summary>
         /// Refreshes stable depth/hierarchy order before consumption, including transform-only changes.
         /// </summary>
         void SortByCurrentDepth() {
