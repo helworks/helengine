@@ -124,6 +124,38 @@ namespace helengine.core.tests {
             }
         }
 
+        /// <summary>Verifies ordered runs across parent changes, sibling swaps and live depth edits.</summary>
+        [Fact]
+        public void Queue_MixedGroups_MatchesLiveHierarchyAndDepth() {
+            Entity root = CreateEntity(0);
+            Entity left = CreateEntity(0);
+            Entity right = CreateEntity(0);
+            root.AddChild(left);
+            root.AddChild(right);
+            SpriteComponent[] expected = new SpriteComponent[16];
+            using RenderList2D queue = new RenderList2D(expected.Length);
+            for (int i = 0; i < expected.Length; i++) {
+                SpriteComponent sprite = CreateSprite(i % 3);
+                Entity branch = i < 8 ? left : right;
+                branch.AddChild(sprite.Parent);
+                expected[i] = sprite;
+                queue.Add(sprite);
+            }
+            for (int step = 0; step < 32; step++) {
+                Entity branch = step % 2 == 0 ? left : right;
+                Entity first = branch.Children[0];
+                branch.Children[0] = branch.Children[7];
+                branch.Children[7] = first;
+                first.LocalPosition = new float3(0f, 0f, step % 4);
+                root.Children[0] = branch;
+                root.Children[1] = step % 2 == 0 ? right : left;
+                Array.Sort(expected, RenderDepthOrder2D.CompareDrawables);
+                for (int i = 0; i < expected.Length; i++) {
+                    Assert.Same(expected[i], queue[i]);
+                }
+            }
+        }
+
         /// <summary>Prepared traversal retains the sorted order, rejects stale revisions and stops at a mutation.</summary>
         [Fact]
         public void Queue_PreparedVisit_ChecksRevisionAcrossCallbacks() {
