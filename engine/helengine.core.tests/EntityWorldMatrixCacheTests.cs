@@ -29,6 +29,44 @@ namespace helengine.core.tests {
             }
         }
 
+        /// <summary>Checks parent changes across identity, scale, translation, reflection and inherited rotation.</summary>
+        [Fact]
+        public void PlanarChild_ComposesActualParentAfterEveryChange() {
+            using Core core = CreateCore();
+            Entity root = new Entity(core);
+            Entity parent = new Entity(core);
+            Entity child = new Entity(core) {
+                LocalPosition = new float3(-13.25f, 8.5f, 4f),
+                LocalScale = new float3(-2.5f, 0.25f, 1f),
+                LocalOrientation = new float4(0f, 0f, 0.6f, 0.8f)
+            };
+            root.InitChildren();
+            parent.InitChildren();
+            root.AddChild(parent);
+            parent.AddChild(child);
+            for (int step = 0; step < 48; step++) {
+                parent.LocalPosition = step % 4 == 1 ? new float3(1f, -3f, 7f) : new float3(0f, 0f, 0f);
+                parent.LocalScale = step % 4 == 2 ? new float3(-1.5f, 3f, 1f) : new float3(1f, 1f, 1f);
+                root.LocalOrientation = step % 4 == 3 ? new float4(0f, 0f, 0.8f, 0.6f) : new float4(0f, 0f, 0f, 1f);
+                child.LocalPosition = new float3(step - 17.5f, 8.5f, 4f);
+                float4x4 local = child.LocalTransformMatrix;
+                float4x4 world = parent.WorldTransformMatrix;
+                float4x4.Multiply(ref local, ref world, out float4x4 expected);
+                Assert.Equal(expected, child.WorldTransformMatrix);
+                float4 orientation = child.LocalOrientation;
+                float4 rotation = parent.Orientation;
+                float4.Concatenate(ref orientation, ref rotation, out float4 expectedRotation);
+                Assert.Equal(expectedRotation, child.Orientation);
+                float3 position = child.LocalPosition;
+                float3 scale = parent.Scale;
+                float3 scaled = new float3(position.X * scale.X, position.Y * scale.Y, position.Z * scale.Z);
+                float3 rotated = float4.RotateVector(scaled, rotation);
+                float3 expectedPosition = new float3(rotated.X + parent.Position.X,
+                    rotated.Y + parent.Position.Y, rotated.Z + parent.Position.Z);
+                Assert.Equal(expectedPosition, child.Position);
+            }
+        }
+
         /// <summary>Checks that both public and local transform setters refresh a descendant previously read only as a matrix.</summary>
         /// <param name="setter">Transform setter used after warming the matrix cache.</param>
         [Theory]

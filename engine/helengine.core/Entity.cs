@@ -195,12 +195,30 @@ namespace helengine {
                     if (Parent != null) {
                         float4x4 parentWorldTransform = Parent.WorldTransformMatrix;
                         float4x4 localTransform = CachedWorldTransformMatrix;
-                        float4x4.Multiply(ref localTransform, ref parentWorldTransform, out CachedWorldTransformMatrix);
+                        if (!CanKeepPlanarMatrix(ref localTransform, ref parentWorldTransform)) {
+                            float4x4.Multiply(ref localTransform, ref parentWorldTransform, out CachedWorldTransformMatrix);
+                        }
                     }
                     WorldTransformMatrixCacheIsValid = true;
                 }
                 return CachedWorldTransformMatrix;
             }
+        }
+
+        /// <summary>Checks the actual composed parent matrix, including inherited shear and reflection.</summary>
+        /// <param name="local">Local affine matrix being composed.</param>
+        /// <param name="parent">World matrix of the parent.</param>
+        /// <returns>True when multiplying a finite planar matrix by the parent cannot change it.</returns>
+        static bool CanKeepPlanarMatrix(ref float4x4 local, ref float4x4 parent) {
+            return local.M13 == 0f && local.M23 == 0f && local.M31 == 0f && local.M32 == 0f &&
+                parent.M41 == 0f && parent.M42 == 0f && parent.M43 == 0f && parent.M44 == 1f &&
+                parent.M11 == 1f && parent.M12 == 0f && parent.M13 == 0f && parent.M14 == 0f &&
+                parent.M21 == 0f && parent.M22 == 1f && parent.M23 == 0f && parent.M24 == 0f &&
+                parent.M31 == 0f && parent.M32 == 0f && parent.M33 == 1f && parent.M34 == 0f &&
+                RealEvaluation.IsFinite(local.M11) && RealEvaluation.IsFinite(local.M12) &&
+                RealEvaluation.IsFinite(local.M21) && RealEvaluation.IsFinite(local.M22) &&
+                RealEvaluation.IsFinite(local.M33) && RealEvaluation.IsFinite(local.M41) &&
+                RealEvaluation.IsFinite(local.M42) && RealEvaluation.IsFinite(local.M43);
         }
 
         /// <summary>
@@ -673,11 +691,21 @@ namespace helengine {
                 float4 parentOrientation = Parent.Orientation;
                 float3 parentPosition = Parent.Position;
                 float3 scaledLocal = TransformNumericKernel<RealEvaluation, RuntimeNumericOperations>.Multiply(PositionValue, parentScale, new RuntimeNumericOperations());
-                float3 rotatedLocal = float4.RotateVector(scaledLocal, parentOrientation);
+                float3 rotatedLocal = scaledLocal;
+                float4 worldOrientation = OrientationValue;
+                // An unrotated parent still contributes its position and scale.
+                bool keepPlanarOrientation = parentOrientation.X == 0f && parentOrientation.Y == 0f &&
+                    parentOrientation.Z == 0f && parentOrientation.W == 1f &&
+                    worldOrientation.X == 0f && worldOrientation.Y == 0f &&
+                    RealEvaluation.IsFinite(worldOrientation.Z) && RealEvaluation.IsFinite(worldOrientation.W) &&
+                    RealEvaluation.IsFinite(scaledLocal.X) && RealEvaluation.IsFinite(scaledLocal.Y) &&
+                    RealEvaluation.IsFinite(scaledLocal.Z);
+                if (!keepPlanarOrientation) {
+                    rotatedLocal = float4.RotateVector(scaledLocal, parentOrientation);
+                    float4.Concatenate(ref worldOrientation, ref parentOrientation, out worldOrientation);
+                }
                 CachedWorldPosition = TransformNumericKernel<RealEvaluation, RuntimeNumericOperations>.Add(rotatedLocal, parentPosition, new RuntimeNumericOperations());
                 CachedWorldScale = TransformNumericKernel<RealEvaluation, RuntimeNumericOperations>.Multiply(ScaleValue, parentScale, new RuntimeNumericOperations());
-                float4 worldOrientation = OrientationValue;
-                float4.Concatenate(ref worldOrientation, ref parentOrientation, out worldOrientation);
                 CachedWorldOrientation = worldOrientation;
             }
 
