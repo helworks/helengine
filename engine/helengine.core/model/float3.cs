@@ -168,9 +168,14 @@ namespace helengine {
         /// <param name="value">Vector to normalize.</param>
         /// <returns>Normalized vector.</returns>
         public static float3 Normalize(float3 value) {
+#if HELENGINE_FLOAT3_STRICT32
+            // Rounding the reciprocal first changes collision responses after many steps.
+            return value / value.Length();
+#else
             RealEvaluation factor = RealMath.Sqrt((value.X * value.X) + (value.Y * value.Y) + (value.Z * value.Z));
             factor = 1f / factor;
             return new float3(value.X * factor, value.Y * factor, value.Z * factor);
+#endif
         }
 
         /// <summary>
@@ -181,11 +186,20 @@ namespace helengine {
         /// <param name="amount">Interpolation amount where 0 returns <paramref name="start"/> and 1 returns <paramref name="end"/>.</param>
         /// <returns>Interpolated vector.</returns>
         public static float3 Lerp(float3 start, float3 end, RealEvaluation amount) {
+#if HELENGINE_FLOAT3_STRICT32
+            float t = (float)amount;
+            float complement = 1f - t;
+            return new float3(
+                MathF.FusedMultiplyAdd((float)start.X, complement, (float)end.X * t),
+                MathF.FusedMultiplyAdd((float)start.Y, complement, (float)end.Y * t),
+                MathF.FusedMultiplyAdd((float)start.Z, complement, (float)end.Z * t));
+#else
             RealEvaluation normalizedAmount = amount;
             return new float3(
                 (start.X + ((end.X - start.X) * normalizedAmount)),
                 (start.Y + ((end.Y - start.Y) * normalizedAmount)),
                 (start.Z + ((end.Z - start.Z) * normalizedAmount)));
+#endif
         }
 
         /// <summary>
@@ -244,9 +258,16 @@ namespace helengine {
         /// <param name="vector2">Second vector.</param>
         /// <param name="result">Result of the cross product.</param>
         public static void Cross(ref float3 vector1, ref float3 vector2, out float3 result) {
+#if HELENGINE_FLOAT3_STRICT32
+            // Round the positive product, then fuse the subtraction. Output may alias either input.
+            float x = MathF.FusedMultiplyAdd(-(float)vector1.Z, (float)vector2.Y, (float)(vector1.Y * vector2.Z));
+            float y = MathF.FusedMultiplyAdd(-(float)vector1.X, (float)vector2.Z, (float)(vector1.Z * vector2.X));
+            float z = MathF.FusedMultiplyAdd(-(float)vector1.Y, (float)vector2.X, (float)(vector1.X * vector2.Y));
+#else
             var x = vector1.Y * vector2.Z - vector2.Y * vector1.Z;
             var y = -(vector1.X * vector2.Z - vector2.X * vector1.Z);
             var z = vector1.X * vector2.Y - vector2.X * vector1.Y;
+#endif
             result.X = x;
             result.Y = y;
             result.Z = z;
@@ -259,7 +280,12 @@ namespace helengine {
         /// <param name="value2">Second vector.</param>
         /// <returns>Dot product value.</returns>
         public static RealEvaluation Dot(float3 value1, float3 value2) {
+#if HELENGINE_FLOAT3_STRICT32
+            // The fourth zero lane turns an all-negative-zero dot product into positive zero.
+            return value1.X * value2.X + value1.Y * value2.Y + value1.Z * value2.Z + 0f;
+#else
             return value1.X * value2.X + value1.Y * value2.Y + value1.Z * value2.Z;
+#endif
         }
 
         /// <summary>
@@ -269,7 +295,7 @@ namespace helengine {
         /// <param name="value2">Second vector.</param>
         /// <param name="result">Output dot product.</param>
         public static void Dot(ref float3 value1, ref float3 value2, out RealEvaluation result) {
-            result = value1.X * value2.X + value1.Y * value2.Y + value1.Z * value2.Z;
+            result = Dot(value1, value2);
         }
 
         /// <summary>

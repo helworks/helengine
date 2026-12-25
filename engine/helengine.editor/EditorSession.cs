@@ -3377,7 +3377,7 @@ namespace helengine.editor {
         /// Opens the Project Settings dialog with the name and description currently stored in the project file.
         /// </summary>
         void HandleProjectSettingsRequested() {
-            projectSettingsDialog.Show(projectSettingsService.Load());
+            projectSettingsDialog.Show(projectSettingsService.Load(), projectPath);
         }
 
         /// <summary>

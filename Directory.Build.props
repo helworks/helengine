@@ -10,6 +10,14 @@
     <NuGetAudit>false</NuGetAudit>
   </PropertyGroup>
 
+  <!-- Strict binary32 operation order is opt-in across a runtime build graph.
+       Explicit widths still win and are validated by NumericPrecision.targets. -->
+  <PropertyGroup Condition="'$(HelengineFloat3Strict32)' == 'true'">
+    <HelengineRealStorageBits Condition="'$(HelengineRealStorageBits)' == ''">32</HelengineRealStorageBits>
+    <HelengineRealArithmeticBits Condition="'$(HelengineRealArithmeticBits)' == ''">32</HelengineRealArithmeticBits>
+    <DefineConstants>$(DefineConstants);HELENGINE_FLOAT3_STRICT32</DefineConstants>
+  </PropertyGroup>
+
   <!-- Authoring hosts and their in-process dependencies share one 64/64 ABI.
        Runtime validation/builds override these properties on the whole graph. Native build
        precision is resolved independently from PlatformBuildRequest, never this host default. -->

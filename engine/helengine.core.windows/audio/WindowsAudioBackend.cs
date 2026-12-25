@@ -4,7 +4,7 @@ namespace helengine {
     /// <summary>
     /// Implements the shared runtime audio backend contract over Windows wave-out playback.
     /// </summary>
-    public sealed class WindowsAudioBackend : ISeekableAudioBackend, IDisposable {
+    public sealed partial class WindowsAudioBackend : ISeekableAudioBackend, ISpatialAudioBackend, IDisposable {
         readonly Dictionary<int, WindowsAudioVoice> VoicesById;
         readonly Dictionary<string, float> BusGainsById;
         readonly HashSet<string> PausedBusIds;
@@ -35,6 +35,7 @@ namespace helengine {
             }
 
             AudioPlaybackRequest effectiveRequest = request ?? new AudioPlaybackRequest();
+            if (effectiveRequest.VoiceParameters != null) { return PlayBlockVoice(asset, effectiveRequest); }
             string busId = string.IsNullOrWhiteSpace(effectiveRequest.BusId) ? "master" : effectiveRequest.BusId;
             WaveStream stream = CreatePlaybackStream(asset, effectiveRequest);
             WaveOutEvent output = new WaveOutEvent();
@@ -52,6 +53,7 @@ namespace helengine {
         /// </summary>
         /// <param name="voiceId">Backend-owned voice identifier.</param>
         public void Stop(int voiceId) {
+            if (StopBlockVoice(voiceId)) { return; }
             if (!VoicesById.Remove(voiceId, out WindowsAudioVoice voice)) {
                 return;
             }
@@ -66,6 +68,7 @@ namespace helengine {
         /// <param name="gain">Linear gain multiplier.</param>
         public void SetBusGain(string busId, float gain) {
             string normalizedBusId = NormalizeBusId(busId);
+            BlockMixer?.SetBusGain(normalizedBusId, ClampGain(gain));
             BusGainsById[normalizedBusId] = ClampGain(gain);
             foreach (WindowsAudioVoice voice in VoicesById.Values) {
                 if (string.Equals(voice.BusId, normalizedBusId, StringComparison.OrdinalIgnoreCase)) {
@@ -81,6 +84,7 @@ namespace helengine {
         /// <param name="paused">True to pause; false to resume.</param>
         public void SetBusPaused(string busId, bool paused) {
             string normalizedBusId = NormalizeBusId(busId);
+            BlockMixer?.SetBusPaused(normalizedBusId, paused);
             if (paused) {
                 PausedBusIds.Add(normalizedBusId);
             } else {
@@ -100,6 +104,7 @@ namespace helengine {
         /// <param name="voiceId">Backend-owned voice identifier.</param>
         /// <returns>True when the voice is playing or paused.</returns>
         public bool IsPlaying(int voiceId) {
+            if (BlockVoiceIds.TryGetValue(voiceId, out int blockId)) { return BlockMixer.IsPlaying(blockId); }
             return VoicesById.TryGetValue(voiceId, out WindowsAudioVoice voice)
                 && voice.Output.PlaybackState != PlaybackState.Stopped;
         }
@@ -108,6 +113,8 @@ namespace helengine {
         /// Removes any voices whose playback already completed.
         /// </summary>
         public void Update() {
+            UpdateBlockVoices();
+            if (BlockOutput?.PlaybackError != null) { throw new InvalidOperationException("Windows block output failed.", BlockOutput.PlaybackError); }
             if (VoicesById.Count == 0) {
                 return;
             }
@@ -128,6 +135,9 @@ namespace helengine {
         /// Stops and disposes all active voices.
         /// </summary>
         public void Dispose() {
+            StopBlockOutput();
+            foreach (int blockId in BlockVoiceIds.Values) { BlockMixer.Stop(blockId); }
+            BlockVoiceIds.Clear();
             List<int> voiceIds = [.. VoicesById.Keys];
             for (int index = 0; index < voiceIds.Count; index++) {
                 Stop(voiceIds[index]);

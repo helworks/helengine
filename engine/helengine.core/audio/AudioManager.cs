@@ -6,6 +6,12 @@ namespace helengine {
         readonly IAudioBackend Backend;
         readonly Dictionary<string, AudioBus> BusesById;
         readonly HashSet<int> ActiveVoiceIds;
+        /// <summary>Optional capability resolved once at construction.</summary>
+        readonly ISpatialAudioBackend SpatialBackend;
+        /// <summary>Reusable completed-voice storage avoids allocating on each maintenance tick.</summary>
+        readonly List<int> CompletedVoiceIds = new List<int>();
+        /// <summary>Registered event defaults, independent of game asset naming conventions.</summary>
+        readonly Dictionary<string, AudioEventDefinition> EventsById = new Dictionary<string, AudioEventDefinition>(StringComparer.OrdinalIgnoreCase);
 
         /// <summary>
         /// Initializes one audio manager over the supplied backend.
@@ -20,6 +26,7 @@ namespace helengine {
             };
             ActiveVoiceIds = new HashSet<int>();
             SupportsStartOffset = backend is ISeekableAudioBackend;
+            SpatialBackend = backend is ISpatialAudioBackend spatial ? spatial : null;
         }
 
         /// <summary>
@@ -27,6 +34,53 @@ namespace helengine {
         /// from the backend type, so per-frame callers read a plain flag.
         /// </summary>
         public bool SupportsStartOffset { get; }
+
+        /// <summary>Whether the backend supports live mono emitter and listener updates.</summary>
+        public bool SupportsSpatialAudio => SpatialBackend != null && SpatialBackend.SupportsSpatial;
+
+        /// <summary>Registers or replaces an event with a snapshot of its playback defaults.</summary>
+        public void RegisterEvent(string eventId, AudioEventDefinition definition) {
+            if (string.IsNullOrWhiteSpace(eventId)) { throw new ArgumentException("Event id is required.", nameof(eventId)); }
+            if (definition == null) { throw new ArgumentNullException(nameof(definition)); }
+            ValidateRequest(definition.Request);
+            EventsById[eventId] = new AudioEventDefinition(definition.Asset, CopyRequest(definition.Request));
+        }
+
+        /// <summary>Starts a named event, optionally replacing emitter placement while retaining event playback defaults.</summary>
+        public int PlayEvent(string eventId, audio.blocks.AudioVoiceParameters voiceParameters = null) {
+            if (string.IsNullOrWhiteSpace(eventId)) { throw new ArgumentException("Event id is required.", nameof(eventId)); }
+            if (!EventsById.TryGetValue(eventId, out AudioEventDefinition definition)) { throw new KeyNotFoundException("Audio event was not registered: " + eventId); }
+            AudioPlaybackRequest request = CopyRequest(definition.Request);
+            if (voiceParameters != null) { request.VoiceParameters = voiceParameters; }
+            return Play(definition.Asset, request);
+        }
+
+        /// <summary>Changes listener orientation and position through an explicitly supported backend.</summary>
+        public void SetListener(audio.blocks.AudioListenerPose listener) {
+            if (listener == null) { throw new ArgumentNullException(nameof(listener)); }
+            if (!SupportsSpatialAudio) { throw new NotSupportedException("Backend does not support spatial audio."); }
+            SpatialBackend.SetListener(listener);
+        }
+
+        /// <summary>Changes a tracked emitter without restarting its voice.</summary>
+        public void SetVoiceParameters(int voiceId, audio.blocks.AudioVoiceParameters parameters) {
+            if (parameters == null) { throw new ArgumentNullException(nameof(parameters)); }
+            parameters.Validate();
+            if (!SupportsSpatialAudio) { throw new NotSupportedException("Backend does not support spatial audio."); }
+            if (!ActiveVoiceIds.Contains(voiceId)) { throw new ArgumentException("Voice is not active.", nameof(voiceId)); }
+            SpatialBackend.SetVoiceParameters(voiceId, parameters);
+        }
+
+        /// <summary>Updates a live emitter without restarting it; false identifies an expired or untracked voice, including completion during output rendering.</summary>
+        public bool TrySetVoiceParameters(int voiceId, audio.blocks.AudioVoiceParameters parameters) {
+            if (parameters == null) { throw new ArgumentNullException(nameof(parameters)); }
+            parameters.Validate();
+            if (!SupportsSpatialAudio) { throw new NotSupportedException("Backend does not support spatial audio."); }
+            if (!ActiveVoiceIds.Contains(voiceId)) { return false; }
+            if (SpatialBackend.TrySetVoiceParameters(voiceId, parameters)) { return true; }
+            ActiveVoiceIds.Remove(voiceId);
+            return false;
+        }
 
         /// <summary>
         /// Starts playback of one resolved audio asset using the supplied request.
@@ -40,6 +94,8 @@ namespace helengine {
             }
 
             AudioPlaybackRequest effectiveRequest = request ?? new AudioPlaybackRequest();
+            ValidateRequest(effectiveRequest);
+            if (effectiveRequest.VoiceParameters != null && !SupportsSpatialAudio) { throw new NotSupportedException("Backend does not support emitter parameters."); }
             string busId = string.IsNullOrWhiteSpace(effectiveRequest.BusId) ? "master" : effectiveRequest.BusId;
             GetOrCreateBus(busId);
             int voiceId = Backend.Play(asset, effectiveRequest);
@@ -65,6 +121,7 @@ namespace helengine {
         /// <param name="busId">Stable bus identifier.</param>
         /// <param name="gain">Linear gain multiplier.</param>
         public void SetBusGain(string busId, float gain) {
+            audio.blocks.AudioSpatializer.ValidateGain(gain);
             AudioBus bus = GetOrCreateBus(busId);
             bus.Gain = gain;
             Backend.SetBusGain(bus.BusId, gain);
@@ -91,16 +148,33 @@ namespace helengine {
                 return;
             }
 
-            List<int> completedVoiceIds = [];
+            CompletedVoiceIds.Clear();
             foreach (int voiceId in ActiveVoiceIds) {
                 if (!Backend.IsPlaying(voiceId)) {
-                    completedVoiceIds.Add(voiceId);
+                    CompletedVoiceIds.Add(voiceId);
                 }
             }
 
-            for (int index = 0; index < completedVoiceIds.Count; index++) {
-                ActiveVoiceIds.Remove(completedVoiceIds[index]);
+            for (int index = 0; index < CompletedVoiceIds.Count; index++) {
+                ActiveVoiceIds.Remove(CompletedVoiceIds[index]);
             }
+        }
+
+        /// <summary>Rejects nonfinite playback state before it reaches a platform backend.</summary>
+        static void ValidateRequest(AudioPlaybackRequest request) {
+            audio.blocks.AudioSpatializer.ValidateVoiceGain(request.Gain);
+            if (!float.IsFinite(request.StartOffsetSeconds)) { throw new ArgumentOutOfRangeException(nameof(request.StartOffsetSeconds)); }
+            if (request.VoiceParameters != null) { request.VoiceParameters.Validate(); }
+        }
+
+        /// <summary>Copies event defaults so one play cannot mutate later event instances.</summary>
+        static AudioPlaybackRequest CopyRequest(AudioPlaybackRequest request) {
+            return new AudioPlaybackRequest(request.VoiceParameters) {
+                BusId = request.BusId,
+                Gain = request.Gain,
+                Loop = request.Loop,
+                StartOffsetSeconds = request.StartOffsetSeconds
+            };
         }
 
         /// <summary>

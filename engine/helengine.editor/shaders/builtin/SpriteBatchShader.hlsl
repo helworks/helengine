@@ -1,6 +1,17 @@
+#if defined(HEL_API_DX9) && HEL_API_DX9
+struct BatchCameraData { float4x4 projection; };
+uniform BatchCameraData BatchCameraBuffer : register(c0);
+#define HEL_BATCH_PROJECTION BatchCameraBuffer.projection
+#define HEL_BATCH_CLIP_POSITION POSITION
+#define HEL_BATCH_FRAGMENT_COLOR COLOR0
+#else
 cbuffer BatchCameraBuffer : register(b0) {
     float4x4 projection;
 };
+#define HEL_BATCH_PROJECTION projection
+#define HEL_BATCH_CLIP_POSITION SV_POSITION
+#define HEL_BATCH_FRAGMENT_COLOR SV_TARGET
+#endif
 
 struct BatchInput {
     float4 position : POSITION0;
@@ -12,7 +23,7 @@ struct BatchInput {
 };
 
 struct BatchVertexOutput {
-    float4 position : SV_POSITION;
+    float4 position : HEL_BATCH_CLIP_POSITION;
 #if HELENGINE_BATCH_ROUNDED
     float2 localPosition : TEXCOORD0;
     float4 color : COLOR0;
@@ -26,13 +37,19 @@ struct BatchVertexOutput {
 };
 
 #if !HELENGINE_BATCH_ROUNDED
+#if defined(HEL_API_DX9) && HEL_API_DX9
+sampler2D BatchTexture : register(s0);
+#define HEL_BATCH_SAMPLE(uv) tex2D(BatchTexture, uv)
+#else
 Texture2D BatchTexture : register(t0);
 SamplerState BatchSampler : register(s0);
+#define HEL_BATCH_SAMPLE(uv) BatchTexture.Sample(BatchSampler, uv)
+#endif
 #endif
 
 BatchVertexOutput VS(BatchInput input) {
     BatchVertexOutput output;
-    output.position = mul(input.position, projection);
+    output.position = mul(input.position, HEL_BATCH_PROJECTION);
 #if HELENGINE_BATCH_ROUNDED
     output.localPosition = input.texLocal.zw;
     output.color = input.color;
@@ -62,7 +79,7 @@ float RoundedDistance(float2 localPosition, float2 halfSize, float radius, float
         - clampedRadius;
 }
 
-float4 PS(BatchVertexOutput input) : SV_TARGET {
+float4 PS(BatchVertexOutput input) : HEL_BATCH_FRAGMENT_COLOR {
     float2 halfSize = max(input.shape.xy, 0.0f);
     float borderWidth = max(input.shape.w, 0.0f);
     float outerDistance = RoundedDistance(input.localPosition, halfSize, input.shape.z, input.corners);
@@ -88,7 +105,7 @@ float4 PS(BatchVertexOutput input) : SV_TARGET {
     return float4(rgb, alpha);
 }
 #else
-float4 PS(BatchVertexOutput input) : SV_TARGET {
-    return BatchTexture.Sample(BatchSampler, input.texCoord) * input.color;
+float4 PS(BatchVertexOutput input) : HEL_BATCH_FRAGMENT_COLOR {
+    return HEL_BATCH_SAMPLE(input.texCoord) * input.color;
 }
 #endif

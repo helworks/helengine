@@ -7,24 +7,24 @@ namespace helengine {
         /// <summary>
         /// A gamepad or gamepad-style controller.
         /// </summary>
-        Gamepad,
+        Gamepad = 0,
         /// <summary>
         /// A pointer device such as a mouse or pen cursor.
         /// </summary>
-        Pointer
-#if HELENGINE_INPUT_KEYBOARD
+        Pointer = 1
+#if DESKTOP_PLATFORM || HELENGINE_INPUT_KEYBOARD
         ,
         /// <summary>
         /// A keyboard device compiled in for targets that support it.
         /// </summary>
-        Keyboard
+        Keyboard = 2
 #endif
-#if HELENGINE_INPUT_MOUSE
+#if DESKTOP_PLATFORM || HELENGINE_INPUT_MOUSE
         ,
         /// <summary>
         /// A mouse device compiled in for targets that support it.
         /// </summary>
-        Mouse
+        Mouse = 3
 #endif
     }
 }

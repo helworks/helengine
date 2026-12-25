@@ -1,0 +1,15 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net9.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <OutputType>Exe</OutputType>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <DefineConstants>$(DefineConstants);DESKTOP_PLATFORM</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../helengine.directx9/helengine.directx9.csproj" />
+    <Reference Include="$(CoreBin)/helengine.core.dll;$(CoreBin)/helengine.nativeownership.dll;$(CoreBin)/SharpDX.dll;$(CoreBin)/SharpDX.D3DCompiler.dll" />
+    <Reference Include="$(NuGetPackageRoot)/sharpdx.direct3d9/4.0.1/lib/netstandard1.3/SharpDX.Direct3D9.dll" />
+    <Compile Include="../helengine.editor.tests/testing/TestInputBackend.cs;../helengine.editor.tests/testing/FakeContentStreamSource.cs" Link="testing/%(Filename)%(Extension)" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,21 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net9.0-windows</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Remove="compilation\**\*.cs" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(CoreBin)' == ''">
+    <ProjectReference Include="../helengine.core/helengine.core.csproj;../helengine.nativeownership/helengine.nativeownership.csproj" />
+    <PackageReference Include="SharpDX" Version="4.2.0" />
+    <PackageReference Include="SharpDX.D3DCompiler" Version="4.2.0" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(CoreBin)' != ''">
+    <Reference Include="$(CoreBin)/SharpDX.D3DCompiler.dll;$(CoreBin)/helengine.core.dll;$(CoreBin)/helengine.nativeownership.dll;$(CoreBin)/SharpDX.dll" />
+  </ItemGroup>
+  <ItemGroup>
+    <Reference Include="$(NuGetPackageRoot)/sharpdx.direct3d9/4.0.1/lib/netstandard1.3/SharpDX.Direct3D9.dll" />
+  </ItemGroup>
+</Project>

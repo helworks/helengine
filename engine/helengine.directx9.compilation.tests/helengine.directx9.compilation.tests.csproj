@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net9.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>disable</Nullable>
+    <IsTestProject>true</IsTestProject>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
+    <PackageReference Include="xunit" Version="2.9.3" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="3.1.4" />
+    <ProjectReference Include="..\helengine.shader.compilation\helengine.shader.compilation.csproj" />
+    <None Include="..\helengine.editor\shaders\builtin\SpriteBatchShader.hlsl" Link="shaders\builtin\SpriteBatchShader.hlsl" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\helengine.editor\shaders\builtin\EditorExact2DPreview.hlsl" Link="shaders\builtin\EditorExact2DPreview.hlsl" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\helengine.editor\shaders\builtin\EditorWorldSpaceSpritePreview.hlsl" Link="shaders\builtin\EditorWorldSpaceSpritePreview.hlsl" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\helengine.editor\shaders\builtin\ForwardStandardShader.hlsl" Link="shaders\builtin\ForwardStandardShader.hlsl" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

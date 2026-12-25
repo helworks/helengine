@@ -92,7 +92,7 @@ namespace helengine {
                 throw new InvalidOperationException("Shader backend did not report a diagnostic collection.");
             }
 
-            ShaderProgramDefinition programDefinition = BuildProgramDefinition(request);
+            ShaderProgramDefinition programDefinition = BuildProgramDefinition(request, bytecode);
             ShaderCompiledBinary binary = new ShaderCompiledBinary(
                 request.Target,
                 request.Stage,
@@ -113,6 +113,14 @@ namespace helengine {
             ShaderCompileRequest request,
             IShaderIncludeResolver includeResolver,
             out ShaderCompileDiagnostic[] diagnostics);
+
+        /// <summary>Allows binary-reflecting backends to describe the exact compiled registers while existing backends retain source metadata.</summary>
+        /// <param name="request">Validated compile request.</param>
+        /// <param name="bytecode">Actual compiler output, never a placeholder payload.</param>
+        /// <returns>Program metadata for the compiled stage.</returns>
+        protected virtual ShaderProgramDefinition BuildProgramDefinition(ShaderCompileRequest request, byte[] bytecode) {
+            return BuildProgramDefinition(request);
+        }
 
         /// <summary>
         /// Builds the shader program definition describing bindings and variants for the compile request.

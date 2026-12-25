@@ -5,6 +5,12 @@
   </PropertyGroup>
 
   <Target Name="GenerateHelengineNumericRepresentation" BeforeTargets="CoreCompile">
+    <Error Condition="'$(HelengineFloat3Strict32)' != '' And '$(HelengineFloat3Strict32)' != 'true' And '$(HelengineFloat3Strict32)' != 'false'"
+           Text="HelengineFloat3Strict32 must be true or false." />
+    <Error Condition="'$(HelengineFloat3Strict32)' == 'true' And !$([System.Text.RegularExpressions.Regex]::IsMatch('$(DefineConstants)', '(^|[;, ])HELENGINE_FLOAT3_STRICT32($|[;, ])'))"
+           Text="Pass HelengineFloat3Strict32 as a build property and preserve the generated DefineConstants." />
+    <Error Condition="$([System.Text.RegularExpressions.Regex]::IsMatch('$(DefineConstants)', '(^|[;, ])HELENGINE_FLOAT3_STRICT32($|[;, ])')) And ('$(HelengineRealStorageBits)' != '32' Or '$(HelengineRealArithmeticBits)' != '32')"
+           Text="HELENGINE_FLOAT3_STRICT32 requires 32-bit storage and 32-bit arithmetic." />
     <Error Condition="'$(HelengineRealStorageBits)' != '16' And '$(HelengineRealStorageBits)' != '32' And '$(HelengineRealStorageBits)' != '64'"
            Text="Managed engine numeric storage supports only 16, 32 or 64 bits; requested $(HelengineRealStorageBits)." />
     <Error Condition="'$(HelengineRealArithmeticBits)' != '16' And '$(HelengineRealArithmeticBits)' != '32' And '$(HelengineRealArithmeticBits)' != '64'"

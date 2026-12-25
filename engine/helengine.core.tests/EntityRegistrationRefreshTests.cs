@@ -163,9 +163,9 @@ namespace helengine.core.tests {
             public CameraClearSettings ClearSettings { get; set; }
 
             /// <summary>
-            /// Gets or sets the authored render intent for this camera.
+            /// Uses the same initial render settings as CameraComponent when new drawables invalidate the camera.
             /// </summary>
-            public CameraRenderSettings RenderSettings { get; set; }
+            public CameraRenderSettings RenderSettings { get; set; } = new CameraRenderSettings();
 
             /// <summary>
             /// Gets the 2D render queue owned by this camera.

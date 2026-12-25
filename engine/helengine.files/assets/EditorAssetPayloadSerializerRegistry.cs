@@ -26,7 +26,8 @@ namespace helengine.files {
             new SceneAssetPayloadSerializer(),
             new BlueprintAssetPayloadSerializer(),
             new EffectAssetPayloadSerializer(),
-            new GraphicTemplateAssetPayloadSerializer()
+            new GraphicTemplateAssetPayloadSerializer(),
+            new InputActionMapAssetPayloadSerializer()
         };
 
         /// <summary>

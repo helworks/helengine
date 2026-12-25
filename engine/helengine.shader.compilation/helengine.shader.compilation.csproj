@@ -7,6 +7,11 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <PackageReference Include="SharpDX" Version="4.2.0" />
+    <PackageReference Include="SharpDX.D3DCompiler" Version="4.2.0" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\helengine.shader\helengine.shader.csproj" />
     <ProjectReference Include="..\helengine.baseplatform\helengine.baseplatform.csproj" />
   </ItemGroup>
@@ -16,6 +21,8 @@
              Link="shaders\compilation\%(RecursiveDir)%(Filename)%(Extension)" />
     <Compile Include="..\helengine.shader\shaders\packages\**\*.cs"
              Link="shaders\packages\%(RecursiveDir)%(Filename)%(Extension)" />
+    <Compile Include="..\helengine.directx9\compilation\**\*.cs"
+             Link="platforms\directx9\%(RecursiveDir)%(Filename)%(Extension)" />
   </ItemGroup>
 
 </Project>

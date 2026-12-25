@@ -79,6 +79,9 @@ namespace helengine {
         /// Reserved for hierarchical animation clips (<c>.hanimclip</c>) whose tracks address entities by path under the
         /// player's entity; its reader is registered by the optional animation runtime module.
         /// </summary>
-        HierarchyAnimationClipAsset = 16
+        HierarchyAnimationClipAsset = 16,
+
+        /// <summary>Named project input actions and their editable default bindings.</summary>
+        InputActionMapAsset = 17
     }
 }

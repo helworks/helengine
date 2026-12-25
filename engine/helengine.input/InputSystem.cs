@@ -1149,6 +1149,14 @@ namespace helengine {
                     return ResolveGamepadBindingValue(binding);
                 case InputDeviceKind.Pointer:
                     return ResolvePointerBindingValue(binding);
+#if DESKTOP_PLATFORM
+                case InputDeviceKind.Keyboard:
+                    return KeyboardIsActive && binding.Control.DeviceIndex == 0 &&
+                        binding.Control.ControlKind == InputControlKind.Button &&
+                        keyboardState.IsKeyDown((Keys)binding.Control.ControlIndex) ? binding.Scale : 0f;
+                case InputDeviceKind.Mouse:
+                    return binding.Control.DeviceIndex == 0 ? ResolvePointerBindingValue(binding) : 0f;
+#endif
                 default:
                     return 0f;
             }

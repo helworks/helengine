@@ -1,6 +1,6 @@
 namespace helengine.editor {
     /// <summary>
-    /// Modal dialog opened from Build > Settings that edits the project's name and description in the project file.
+    /// Modal dialog opened from Build > Settings that edits project identity and HELE input action defaults.
     /// </summary>
     public class ProjectSettingsDialog : EditorDialogBase {
         /// <summary>
@@ -133,6 +133,15 @@ namespace helengine.editor {
         /// </summary>
         bool IsInitialized;
 
+        /// <summary>Project whose HELE input action defaults can be edited from this dialog.</summary>
+        string ProjectRoot;
+
+        /// <summary>Footer entry to the independent input action page.</summary>
+        readonly EditorEntity InputButtonHost;
+
+        /// <summary>Reusable editor for the project's unpublished input action draft.</summary>
+        readonly ProjectInputActionsPanel InputPanel;
+
         /// <summary>
         /// Raised with the validated settings when the user clicks Save.
         /// </summary>
@@ -196,6 +205,14 @@ namespace helengine.editor {
             CancelButton = new ButtonComponent("Cancel", GetCancelButtonSize(), DialogFont, HandleCancelClicked, 0f);
             CancelButtonHost.AddComponent(CancelButton);
 
+            InputButtonHost = CreateDialogHost();
+            DialogPanelRoot.AddChild(InputButtonHost);
+            InputButtonHost.AddComponent(new ButtonComponent("Input actions", new int2(DialogMetrics.ScalePixels(128), DialogMetrics.ScalePixels(22)), DialogFont, OpenInputActions, 0f));
+            InputButtonHost.Enabled = false;
+            EditorEntity inputRoot = CreateDialogHost();
+            DialogPanelRoot.AddChild(inputRoot);
+            InputPanel = new ProjectInputActionsPanel(inputRoot, CreateDialogHost, DialogFont, DialogMetrics, CloseInputActions);
+
             Enabled = false;
             IsInitialized = true;
         }
@@ -205,10 +222,20 @@ namespace helengine.editor {
         /// </summary>
         /// <param name="settings">Current project name and description.</param>
         public void Show(EditorProjectSettings settings) {
+            Show(settings, null);
+        }
+
+        /// <summary>Shows project identity and enables HELE input editing when a project root is supplied.</summary>
+        public void Show(EditorProjectSettings settings, string projectRoot) {
             if (settings == null) {
                 throw new ArgumentNullException(nameof(settings));
             }
 
+            ProjectRoot = projectRoot;
+            InputPanel.Hide();
+            SetIdentityVisible(true);
+            SetDialogMinimumSize(PanelWidth, PanelHeight);
+            SetDialogSize(DialogMetrics.ScalePixels(PanelWidth), DialogMetrics.ScalePixels(PanelHeight));
             StatusText.Text = string.Empty;
             NameField.Text = settings.Name ?? string.Empty;
             DescriptionField.Text = settings.Description ?? string.Empty;
@@ -221,6 +248,7 @@ namespace helengine.editor {
         /// Hides the dialog without raising any event.
         /// </summary>
         public void Hide() {
+            InputPanel.Hide();
             ResetDialogPositioning();
             Enabled = false;
         }
@@ -240,7 +268,11 @@ namespace helengine.editor {
         /// Treats the header close button as Cancel.
         /// </summary>
         protected override void OnCloseRequested() {
-            HandleCancelClicked();
+            if (InputPanel.Visible) {
+                CloseInputActions();
+            } else {
+                HandleCancelClicked();
+            }
         }
 
         /// <summary>
@@ -278,12 +310,50 @@ namespace helengine.editor {
             StatusHost.Position = new float3(panelPaddingPixels, statusY, 0f);
             SaveButtonHost.Position = new float3(saveX, footerY, 0f);
             CancelButtonHost.Position = new float3(cancelX, footerY, 0f);
+            InputButtonHost.Position = new float3(panelPaddingPixels, footerY, 0f);
 
             NameLabel.Size = new int2(fieldWidthPixels, labelHeightPixels);
             DescriptionLabel.Size = new int2(fieldWidthPixels, labelHeightPixels);
             StatusText.Size = new int2(Math.Max(1, AnchorBounds.X - (panelPaddingPixels * 2)), labelHeightPixels);
         }
 
+        /// <summary>Opens a fresh input draft without committing or clearing pending identity edits.</summary>
+        void OpenInputActions() {
+            if (string.IsNullOrWhiteSpace(ProjectRoot) || InputPanel.Visible) { return; }
+            try {
+                EditorInputActionMap draft = EditorInputActionMap.Open(ProjectRoot);
+                InputPanel.Show(draft);
+                SetIdentityVisible(false);
+                SetDialogMinimumSize(ProjectInputActionsPanel.Size.X, ProjectInputActionsPanel.Size.Y);
+                SetDialogSize(DialogMetrics.ScalePixels(ProjectInputActionsPanel.Size.X), DialogMetrics.ScalePixels(ProjectInputActionsPanel.Size.Y));
+                ResetDialogPositioning();
+                ShowDialogImmediately();
+            } catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException || ex is ArgumentException || ex is InvalidOperationException) {
+                StatusText.Text = ex.Message;
+            }
+        }
+
+        /// <summary>Discards the page draft and restores the identity fields exactly as the user left them.</summary>
+        void CloseInputActions() {
+            InputPanel.Hide();
+            SetIdentityVisible(true);
+            SetDialogMinimumSize(PanelWidth, PanelHeight);
+            SetDialogSize(DialogMetrics.ScalePixels(PanelWidth), DialogMetrics.ScalePixels(PanelHeight));
+            ResetDialogPositioning();
+            ShowDialogImmediately();
+        }
+
+        /// <summary>Switches the interactive hosts so hidden fields and buttons cannot consume page input.</summary>
+        void SetIdentityVisible(bool visible) {
+            NameLabelHost.Enabled = visible;
+            NameFieldHost.Enabled = visible;
+            DescriptionLabelHost.Enabled = visible;
+            DescriptionFieldHost.Enabled = visible;
+            StatusHost.Enabled = visible;
+            SaveButtonHost.Enabled = visible;
+            CancelButtonHost.Enabled = visible;
+            InputButtonHost.Enabled = visible && !string.IsNullOrWhiteSpace(ProjectRoot);
+        }
         /// <summary>
         /// Creates one internal entity parented to the dialog panel.
         /// </summary>
@@ -402,6 +472,7 @@ namespace helengine.editor {
         /// Validates the fields and raises <see cref="ConfirmRequested"/>, or shows the validation message.
         /// </summary>
         void HandleSaveClicked() {
+            if (InputPanel.Visible) { return; }
             try {
                 EditorProjectSettings settings = BuildSettingsFromFields();
                 StatusText.Text = string.Empty;
@@ -417,6 +488,7 @@ namespace helengine.editor {
         /// Raises <see cref="CancelRequested"/>.
         /// </summary>
         void HandleCancelClicked() {
+            if (InputPanel.Visible) { CloseInputActions(); return; }
             if (CancelRequested != null) {
                 CancelRequested();
             }

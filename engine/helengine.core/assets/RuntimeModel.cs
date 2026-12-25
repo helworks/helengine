@@ -45,6 +45,13 @@ namespace helengine {
         public float3 BoundsMax { get; private set; }
 
         /// <summary>
+        /// Updates a private dynamic model from a sampled pose. Returns false when the renderer requires rebuilding.
+        /// </summary>
+        public virtual bool TryUpdateSkinnedVertices([NativeNoEscape] ModelAsset pose) {
+            return false;
+        }
+
+        /// <summary>
         /// Releases model-owned submesh containers that native builds cannot reclaim through the top-level object delete alone.
         /// </summary>
         public virtual void Dispose() {
