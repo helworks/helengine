@@ -4,6 +4,7 @@
 #include "quad_vertex.hpp"
 #include "quad_push_constants.hpp"
 #include <array>
+#include <functional>
 #include <memory>
 #include <span>
 #include <vector>
@@ -48,7 +49,9 @@ public:
     /// <summary>Submits one render pass, synchronizes GPU writes and returns tightly packed RGBA8 bytes for offscreen verification.</summary>
     std::vector<uint8_t> EndFrameAndReadback();
     /// <summary>Completes the GPU frame in transfer-source layout; disabled readback returns no CPU pixels and performs no staging allocation or copy.</summary>
-    std::vector<uint8_t> EndFrame(bool readbackEnabled);
+    std::vector<uint8_t> EndFrame(bool readbackEnabled, bool finalOutput = false);
+    /// <summary>Allows a surface host to append its copy and signal before synchronously consuming the last primary output.</summary>
+    void SetFinalOutputSubmission(std::function<void(VkCommandBuffer)> submission) { FinalOutputSubmission = std::move(submission); }
     /// <summary>Returns the final transfer-source image for presentation on the same device.</summary>
     VkImage GetOutputImage() const { return Target->Get(); }
     /// <summary>Borrows the RGBA8 target view for a same-device native pass; the renderer retains image ownership.</summary>
@@ -75,6 +78,8 @@ private:
     /// <summary>Records one image layout and memory-dependency transition.</summary>
     static void Transition(VkCommandBuffer commands, VkImage image, VkImageLayout oldLayout, VkImageLayout newLayout, VkPipelineStageFlags sourceStage, VkPipelineStageFlags destinationStage, VkAccessFlags sourceAccess, VkAccessFlags destinationAccess);
     /// <summary>Borrows the graphics context, which must outlive the renderer.</summary>
+    /// <summary>Empty for offscreen and independent output paths. The host must finish GPU work before returning.</summary>
+    std::function<void(VkCommandBuffer)> FinalOutputSubmission;
     VulkanContext& Context;
     /// <summary>Stores the explicit diagnostic build shader root or packaged player shader directory.</summary>
     std::string ShaderRoot;

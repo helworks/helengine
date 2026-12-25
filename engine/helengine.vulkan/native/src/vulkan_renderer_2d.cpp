@@ -241,7 +241,7 @@ void VulkanRenderer2D::PopClip() { if (!FrameActive || Clips.empty()) { throw st
 
 std::vector<uint8_t> VulkanRenderer2D::EndFrameAndReadback() { return EndFrame(true); }
 
-std::vector<uint8_t> VulkanRenderer2D::EndFrame(bool readbackEnabled) {
+std::vector<uint8_t> VulkanRenderer2D::EndFrame(bool readbackEnabled, bool finalOutput) {
     VulkanFrameTraceScope renderTrace("Overlay.Render");
     if (!FrameActive) { throw std::logic_error("EndFrame requires BeginFrame."); }
     if (!Clips.empty()) { throw std::logic_error("Unmatched ClipPush at end of generated 2D command stream."); }
@@ -277,7 +277,12 @@ std::vector<uint8_t> VulkanRenderer2D::EndFrame(bool readbackEnabled) {
     RecordTrace.Finish();
     renderTrace.Finish();
     if (!readbackEnabled) {
-        Context.SubmitAndWait(commands);
+        if (finalOutput && ActiveOutput == 1 && FinalOutputSubmission) {
+            VulkanFrameTraceScope combined("Overlay.FinalSubmission");
+            FinalOutputSubmission(commands);
+        } else {
+            Context.SubmitAndWait(commands);
+        }
         FrameActive=false;
         return {};
     }

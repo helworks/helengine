@@ -84,6 +84,8 @@ public:
     VulkanMeshRenderer& operator=(const VulkanMeshRenderer&) = delete;
     /// <summary>Uploads validated finite vertices and triangle indices into device-local buffers using bounded staging allocations.</summary>
     size_t UploadMesh(std::span<const Vertex> vertices,std::span<const uint32_t> indices);
+    /// <summary>Rewrites exactly the resident source vertex range between completed passes; indices/materials retain their handles. Rejects pending draws and immutable indirect-page aliases.</summary>
+    void UpdateMeshVertices(size_t mesh,std::span<const Vertex> vertices);
     /// <summary>Uploads persistent static geometry and derives conservative bounds for every ordered original range.</summary>
     size_t UploadIndirectPage(std::span<const Vertex> vertices,std::span<const uint32_t> indices,std::span<const VulkanIndirectRange> ranges);
     /// <summary>Shares immutable source GPU geometry; the supplied CPU spans must be the exact original upload data, as guaranteed by the manager's immutable BatchSource.</summary>

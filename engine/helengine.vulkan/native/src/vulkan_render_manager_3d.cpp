@@ -24,10 +24,11 @@
 #include "ModelAsset.hpp"
 #include "IRenderQueue3D.hpp"
 #include <algorithm>
+#include <cmath>
 #include <stdexcept>
 
 namespace helengine::vulkan {
-VulkanRenderManager3D::VulkanRenderManager3D(VulkanRenderer2D& renderer,VulkanRenderManager2D& bridge) : Renderer(renderer), Bridge(bridge), MeshRenderer(renderer.GetContext(),renderer.GetShaderRoot()), NeutralShadowAtlas(MeshRenderer.CreateDepthShadow(1,1)), NeutralPointShadow(MeshRenderer.CreatePointShadow(1)) { }
+VulkanRenderManager3D::VulkanRenderManager3D(VulkanRenderer2D& renderer,VulkanRenderManager2D& bridge) : Renderer(renderer), Bridge(bridge), MaterialSampler(renderer.GetContext().GetDevice()), MeshRenderer(renderer.GetContext(),renderer.GetShaderRoot()), NeutralShadowAtlas(MeshRenderer.CreateDepthShadow(1,1)), NeutralPointShadow(MeshRenderer.CreatePointShadow(1)) { }
 
 VulkanRenderManager3D::~VulkanRenderManager3D() {
     MeshRenderer.DiscardFrame(); ClearMeshSubmissions(); RetainedRuns.clear(); SceneObjects.clear(); SceneObjectEpochs.clear(); ScenePassTransforms.clear(); ActiveSceneObject.reset(); Batcher.reset();
@@ -53,7 +54,7 @@ VulkanRenderManager3D::~VulkanRenderManager3D() {
     for (int32_t index=0;index<submeshes->Length;++index) { temporarySubmeshes.emplace_back((*submeshes)[index]); }
     for (int32_t index=0;index<submeshes->Length;++index) { if ((*submeshes)[index]->get_PrimitiveTopology()!=::ModelPrimitiveTopology::TriangleList) { throw std::runtime_error("Linux indexed model pipeline does not yet support authored line-list topology."); } }
     const size_t handle=MeshRenderer.UploadMesh(vertices,indices);
-    GeneratedDisposableOwner<VulkanRuntimeModel> model(new VulkanRuntimeModel(handle));
+    GeneratedDisposableOwner<VulkanRuntimeModel> model(new VulkanRuntimeModel(*this,handle,vertices.size()));
     try {
     if (Batcher) {
         auto source=std::make_shared<VulkanMeshBatcher::Geometry>(); source->Vertices=std::move(vertices); source->Indices=std::move(indices);
@@ -62,6 +63,34 @@ VulkanRenderManager3D::~VulkanRenderManager3D() {
         model->set_Id(data->get_Id()); model->SetBounds(data->BoundsMin,data->BoundsMax); model->SetSubmeshes(submeshes.get()); for (auto& submesh : temporarySubmeshes) { submesh.release(); } Models.emplace(model.get()); if(model->BatchSource) BatchSourceBytes+=uint64_t(model->BatchSource->Vertices.size())*sizeof(VulkanMeshRenderer::Vertex)+uint64_t(model->BatchSource->Indices.size())*sizeof(uint32_t); }
     catch (...) { MeshRenderer.ReleaseMesh(handle); throw; }
     return model.release();
+}
+
+bool VulkanRenderManager3D::TryUpdateSkinnedModel(VulkanRuntimeModel& model,::ModelAsset* pose) {
+    if(Disposed || !Models.contains(&model) || !pose || !pose->Positions || !pose->Normals || !pose->TexCoords ||
+        pose->Positions->Length!=static_cast<int32_t>(model.VertexCount) || pose->Normals->Length!=static_cast<int32_t>(model.VertexCount) || pose->TexCoords->Length!=static_cast<int32_t>(model.VertexCount)) return false;
+    if(MeshRenderer.HasPendingDraws() || !MeshSubmissions.empty()) throw std::logic_error("Cannot update a model while a mesh pass is pending.");
+    model.PoseVertices.resize(model.VertexCount);
+    for(size_t index=0;index<model.VertexCount;++index) {
+        const auto& p=(*pose->Positions)[index];const auto& n=(*pose->Normals)[index];const auto& uv=(*pose->TexCoords)[index];
+        VulkanMeshRenderer::Vertex vertex{{p.X.ToSingle(),p.Y.ToSingle(),p.Z.ToSingle()},{n.X.ToSingle(),n.Y.ToSingle(),n.Z.ToSingle()},{uv.X.ToSingle(),uv.Y.ToSingle()}};
+        for(float value:vertex.Position) if(!std::isfinite(value)) return false;
+        for(float value:vertex.Normal) if(!std::isfinite(value)) return false;
+        for(float value:vertex.Uv) if(!std::isfinite(value)) return false;
+        model.PoseVertices[index]=vertex;
+    }
+    const auto lower=pose->BoundsMin,upper=pose->BoundsMax;
+    if(!std::isfinite(lower.X.ToSingle()) || !std::isfinite(lower.Y.ToSingle()) || !std::isfinite(lower.Z.ToSingle()) ||
+       !std::isfinite(upper.X.ToSingle()) || !std::isfinite(upper.Y.ToSingle()) || !std::isfinite(upper.Z.ToSingle())) return false;
+    if(!model.Mutable && Batcher) {
+        // The existing batcher explicitly owns immutable, unskinned sources. Retire aliases exactly once;
+        // subsequent poses keep the ordinary source vertex/index handles and all material preparations.
+        RetainedRuns.clear();Batcher->Clear();
+        if(model.BatchSource) BatchSourceBytes-=uint64_t(model.BatchSource->Vertices.size())*sizeof(VulkanMeshRenderer::Vertex)+uint64_t(model.BatchSource->Indices.size())*sizeof(uint32_t);
+        model.BatchSource.reset();
+    }
+    MeshRenderer.UpdateMeshVertices(model.Mesh,model.PoseVertices);
+    model.Mutable=true;model.SetBounds(pose->BoundsMin,pose->BoundsMax);
+    return true;
 }
 
 void VulkanRenderManager3D::ReleaseModel(::RuntimeModel* model) {
@@ -104,6 +133,7 @@ void VulkanRenderManager3D::Dispose() {
     while (!Models.empty()) { ReleaseModel(*Models.begin()); }
     while (!Materials.empty()) { ReleaseMaterial(Materials.begin()->first); }
     RootCacheRetainedBytes=0;RootCachePayloadBytes=0;RootCacheEntries=0;
+    MaterialSampler.Release();
     ::RenderManager3D::Dispose(); Disposed=true;
 }
 
@@ -311,7 +341,7 @@ void VulkanRenderManager3D::Draw() {
             Renderer.PopClip();
         }
         LastDrawCalls+=static_cast<int32_t>(Renderer.GetQueuedDrawCount());
-        LastPixels=Renderer.EndFrame(ReadbackEnabled);
+        LastPixels=Renderer.EndFrame(ReadbackEnabled,Outputs.size()==1 && handle==1);
         OutputPixels.at(handle)=LastPixels;
         OutputReadiness.at(handle)=completeSceneCameraRendered;
     }

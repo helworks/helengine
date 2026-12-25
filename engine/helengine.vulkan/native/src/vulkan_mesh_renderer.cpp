@@ -81,6 +81,8 @@ public:
     struct Depth {
         /// <summary>Borrows the owning context.</summary>
         VulkanContext& Context;
+        /// <summary>Retains the extent for reuse while the next camera targets the same dimensions.</summary>
+        const VkExtent2D Extent;
         /// <summary>Owns the optimal-tiled depth image.</summary>
         VkImage Image=VK_NULL_HANDLE;
         /// <summary>Owns device-local depth memory.</summary>
@@ -88,7 +90,7 @@ public:
         /// <summary>Owns the depth-only view.</summary>
         VkImageView View=VK_NULL_HANDLE;
         /// <summary>Creates a D32 depth image with explicit capability checks.</summary>
-        Depth(VulkanContext& context,uint32_t width,uint32_t height):Context(context) {
+        Depth(VulkanContext& context,uint32_t width,uint32_t height):Context(context),Extent{width,height} {
             VkFormatProperties properties{}; vkGetPhysicalDeviceFormatProperties(context.GetPhysicalDevice(),VK_FORMAT_D32_SFLOAT,&properties);
             if(!(properties.optimalTilingFeatures&VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT)) throw std::runtime_error("Vulkan mesh target requires D32_SFLOAT depth attachment support");
             VkImageCreateInfo create{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO}; create.imageType=VK_IMAGE_TYPE_2D; create.format=VK_FORMAT_D32_SFLOAT;
@@ -216,6 +218,16 @@ public:
     size_t LastIndirectDispatches=0;
     /// <summary>Accumulates payload bytes published by successful page uploads for dirty-upload diagnostics.</summary>
     uint64_t IndirectUploadBytes=0;
+    /// <summary>Owns the most recent color pass depth attachment, independent of borrowed color image lifetime.</summary>
+    std::unique_ptr<Depth> ColorDepth;
+    /// <summary>Only replace after successful allocation. Synchronous completion protects the previous view from reuse in flight.</summary>
+    VkImageView GetColorDepth(uint32_t width,uint32_t height) {
+        if(!ColorDepth || ColorDepth->Extent.width!=width || ColorDepth->Extent.height!=height) {
+            VulkanFrameTraceScope allocateTrace("Mesh.AllocateDepth");
+            ColorDepth=std::make_unique<Depth>(Context,width,height);
+        }
+        return ColorDepth->View;
+    }
     /// <summary>Owns the pass which explicitly discards and clears the previous color contents.</summary>
     VkRenderPass ClearPass=VK_NULL_HANDLE;
     /// <summary>Owns the compatible pass which loads color from the previous transfer-source pass.</summary>
@@ -490,6 +502,33 @@ size_t VulkanMeshRenderer::UploadMesh(std::span<const Vertex> vertices,std::span
     const size_t identity=Resources->NextMesh++; Resources->Meshes.emplace(identity,std::move(mesh)); return identity;
 }
 
+void VulkanMeshRenderer::UpdateMeshVertices(size_t identity,std::span<const Vertex> vertices) {
+    auto& state=*Resources;
+    const auto found=state.Meshes.find(identity);
+    if(found==state.Meshes.end() || found->second->Dynamic || found->second->Indirect || found->second->GeometryOwner) throw std::invalid_argument("Vertex update requires a live ordinary source mesh.");
+    auto& mesh=*found->second;
+    if(vertices.empty() || vertices.size()!=mesh.VertexCapacity) throw std::invalid_argument("Vertex update must preserve the resident vertex count.");
+    for(const auto& vertex:vertices) {
+        for(float value:vertex.Position) if(!std::isfinite(value)) throw std::invalid_argument("Updated positions must be finite float32 values.");
+        for(float value:vertex.Normal) if(!std::isfinite(value)) throw std::invalid_argument("Updated normals must be finite float32 values.");
+        for(float value:vertex.Uv) if(!std::isfinite(value)) throw std::invalid_argument("Updated UVs must be finite float32 values.");
+    }
+    if(!state.Draws.empty()) throw std::logic_error("Cannot update vertices while a mesh pass is queued.");
+    for(const auto& item:state.Meshes) if(item.second->GeometryOwner.get()==&mesh) throw std::logic_error("Cannot update vertices while an immutable indirect page aliases their buffer.");
+    VulkanFrameTraceScope uploadTrace("Mesh.UpdateVertices");uploadTrace.AddCounters(vertices.size());
+    GpuBuffer staging(state.Context,vertices.size_bytes(),VK_BUFFER_USAGE_TRANSFER_SRC_BIT,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+    std::memcpy(staging.Map(),vertices.data(),vertices.size_bytes());staging.Unmap();
+    auto commands=state.Context.BeginCommands();
+    VkBufferMemoryBarrier barrier{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};barrier.srcAccessMask=VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT;barrier.dstAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;
+    barrier.srcQueueFamilyIndex=barrier.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;barrier.buffer=mesh.Vertices->Get();barrier.size=VK_WHOLE_SIZE;
+    vkCmdPipelineBarrier(commands,VK_PIPELINE_STAGE_VERTEX_INPUT_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,0,0,nullptr,1,&barrier,0,nullptr);
+    const VkBufferCopy copy{0,0,vertices.size_bytes()};vkCmdCopyBuffer(commands,staging.Get(),mesh.Vertices->Get(),1,&copy);
+    barrier.srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;barrier.dstAccessMask=VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT;
+    vkCmdPipelineBarrier(commands,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_VERTEX_INPUT_BIT,0,0,nullptr,1,&barrier,0,nullptr);
+    // The established context fence also covers failure cleanup before staging can retire.
+    state.Context.SubmitAndWait(commands);
+}
+
 size_t VulkanMeshRenderer::UploadIndirectPage(std::span<const Vertex> vertices,std::span<const uint32_t> indices,std::span<const VulkanIndirectRange> ranges) {
     auto bounds=State::BuildIndirectBounds(vertices,indices,ranges);
     auto& state=*Resources;
@@ -650,8 +689,8 @@ void VulkanMeshRenderer::RenderFrame(VkImageView target,uint32_t width,uint32_t 
     for(float value:clear) if(!std::isfinite(value)) throw std::invalid_argument("Vulkan mesh clear color must be finite");
     VulkanFrameTraceScope setupTrace("Mesh.Setup");
     const auto frameStart=std::chrono::steady_clock::now();
-    State::Frame frame{device}; frame.DepthTarget=std::make_unique<State::Depth>(state.Context,width,height);
-    const std::array<VkImageView,2> attachments={target,frame.DepthTarget->View};
+    State::Frame frame{device};
+    const std::array<VkImageView,2> attachments={target,state.GetColorDepth(width,height)};
     VkFramebufferCreateInfo framebuffer{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO}; framebuffer.renderPass=state.ClearPass; framebuffer.attachmentCount=attachments.size(); framebuffer.pAttachments=attachments.data(); framebuffer.width=width; framebuffer.height=height; framebuffer.layers=1;
     VulkanContext::Require(vkCreateFramebuffer(device,&framebuffer,nullptr,&frame.Framebuffer),"vkCreateFramebuffer(mesh borrowed target)");
     setupTrace.Finish();

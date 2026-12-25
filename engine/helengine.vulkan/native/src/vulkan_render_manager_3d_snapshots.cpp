@@ -189,7 +189,7 @@ VkDescriptorImageInfo VulkanRenderManager3D::ResolveSnapshotImage(::ShaderRuntim
     if(binding.Name=="shadowAtlasTexture" || binding.Name=="shadowAtlasSampler") return MeshRenderer.GetShadowDescriptor(CurrentShadowAtlas);
     if(binding.Name=="pointShadowSampler") return MeshRenderer.GetShadowDescriptor(NeutralPointShadow);
     if(binding.Name=="pointShadowTexture0" || binding.Name=="pointShadowTexture1" || binding.Name=="pointShadowTexture2" || binding.Name=="pointShadowTexture3") return MeshRenderer.GetShadowDescriptor(CurrentPointShadows[static_cast<size_t>(binding.Name.back()-'0')]);
-    if(binding.Layout.Type==VK_DESCRIPTOR_TYPE_SAMPLER) return Renderer.GetTextureDescriptor(0);
+    if(binding.Layout.Type==VK_DESCRIPTOR_TYPE_SAMPLER) return MaterialSampler.Descriptor();
     auto* texture=properties?properties->Texture(binding.Layout.Slot):ResolveMaterialTexture(material,binding.Name);
     if(!texture) throw std::runtime_error("Linux material has no required inherited sampled texture: "+binding.Name);
     return Bridge.GetTextureDescriptor(texture);

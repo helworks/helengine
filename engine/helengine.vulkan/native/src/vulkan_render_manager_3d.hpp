@@ -1,5 +1,6 @@
 #pragma once
 #include "vulkan_inherited_material_cache.hpp"
+#include "vulkan_material_sampler.hpp"
 #include "vulkan_scene_object.hpp"
 #include "RenderManager3D.hpp"
 #include "IRenderVisitor3D.hpp"
@@ -87,6 +88,10 @@ public:
     /// <summary>Reports retained logical cache bytes, excluding allocator slack and unrelated snapshots/GPU storage.</summary>
     uint64_t GetRootMaterialCacheRetainedBytes() const { return RootCacheRetainedBytes; }
 private:
+    /// <summary>Allows only the renderer-owned wrapper to enter the ordinary resident vertex-update path.</summary>
+    friend class VulkanRuntimeModel;
+    /// <summary>Rejects incompatible complete poses before GPU mutation, and retires immutable batching on the model's first successful update.</summary>
+    bool TryUpdateSkinnedModel(VulkanRuntimeModel& model,::ModelAsset* pose);
     /// <summary>Owns an immutable material/resource snapshot for one already-visible color or shadow input.</summary>
     struct MeshSubmission {
         /// <summary>Retains the source, eligibility, actual compatibility and transform snapshot.</summary>
@@ -246,6 +251,8 @@ private:
     VulkanRenderer2D& Renderer;
     /// <summary>Borrows the generated 2D command bridge.</summary>
     VulkanRenderManager2D& Bridge;
+    /// <summary>Owns linear wrap sampling for 3D materials independently from the borrowed 2D atlas sampler.</summary>
+    VulkanMaterialSampler MaterialSampler;
     /// <summary>Owns indexed geometry and authored Vulkan pipelines on the same device as the UI target.</summary>
     VulkanMeshRenderer MeshRenderer;
     /// <summary>Owns bounded persistent and reusable transient batch handles; destroyed before the native mesh renderer.</summary>
